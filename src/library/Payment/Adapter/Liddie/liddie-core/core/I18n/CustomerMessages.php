@@ -25,8 +25,10 @@ final class CustomerMessages
     public const INVALID_AMOUNT = 'This order total cannot be paid with this payment method.';
     public const BELOW_MINIMUM = 'This amount is below the minimum for the selected payment method. Choose another payment method or add items to your order.';
     /**
-     * %1$s is the minimum with two decimals, %2$s its ISO currency (the order currency when
-     * Liddie stated it, see PaymentCreationFailed::minimumFigure()). Preferred over the USD-only text.
+     * %1$s is the minimum with the ISO 4217 decimals of its currency, rounded up
+     * (Terms::minimumAmount(): "23.00" EUR, "2300" JPY, "5.000" KWD), %2$s its ISO currency (the
+     * order currency when Liddie stated it, see PaymentCreationFailed::minimumFigure()).
+     * Preferred over the USD-only text.
      */
     public const BELOW_MINIMUM_WITH_FIGURE = 'This amount is below the minimum for the selected payment method (minimum %1$s %2$s). Choose another payment method or add items to your order.';
     /** %s is the minimum in USD, formatted by the adapter. Kept for adapters not yet on BELOW_MINIMUM_WITH_FIGURE. */

@@ -168,7 +168,7 @@ final class SettlementApplier
             $invoiced = Decimal::field($payment, 'amount') ?? '?';
             $currency = self::currency($payment);
             $this->noteOnce($order->id, sprintf('partial:%s:%s', $paymentId, $received), sprintf(
-                'Liddie payment %s is partially paid: %s of %s %s received so far. Waiting for the rest.',
+                Terms::NOTE_PARTIALLY_PAID,
                 $paymentId,
                 $received,
                 $invoiced,

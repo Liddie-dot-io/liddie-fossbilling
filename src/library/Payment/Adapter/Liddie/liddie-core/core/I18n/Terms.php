@@ -58,6 +58,16 @@ final class Terms
     public const STATUS_UNDER_REVIEW = 'Under review';
     public const STATUS_EXPIRED = 'Expired';
     public const STATUS_CANCELLED = 'Cancelled';
+    /**
+     * The status word when Liddie has no payment for the order (CustomerStatus::Unknown): the
+     * return page heading and the admin label. Payers never read "Unknown".
+     */
+    public const STATUS_PAYMENT_NOT_FOUND = 'Payment not found';
+
+    /**
+     * @deprecated Use STATUS_PAYMENT_NOT_FOUND: statusLabel() no longer returns this word.
+     *     Kept only so an adapter not yet adapted still compiles; it will be removed.
+     */
     public const STATUS_UNKNOWN = 'Unknown';
 
     /** Merchant order notes, written by the core when it applies a settlement. %1$s is always the Liddie payment id. */
@@ -68,6 +78,8 @@ final class Terms
     public const NOTE_REVIEW = 'Liddie payment %1$s needs review: %2$s. The order was not fulfilled automatically.';
     public const NOTE_EXPIRED = 'Liddie payment %1$s expired before it was fully paid. A late deposit can still settle it; the payer may also pay again.';
     public const NOTE_CANCELLED = 'Liddie payment %1$s was cancelled before it was paid.';
+    /** %2$s received so far, %3$s invoiced, %4$s the coin ticker (may be empty when the read-back is odd). */
+    public const NOTE_PARTIALLY_PAID = 'Liddie payment %1$s is partially paid: %2$s of %3$s %4$s received so far. Waiting for the rest.';
 
     /**
      * Every currency of the Liddie registry: ticker => [symbol, coin name, network, icon file
@@ -207,7 +219,7 @@ final class Terms
             CustomerStatus::UnderReview => self::STATUS_UNDER_REVIEW,
             CustomerStatus::Expired => self::STATUS_EXPIRED,
             CustomerStatus::Cancelled => self::STATUS_CANCELLED,
-            CustomerStatus::Unknown => self::STATUS_UNKNOWN,
+            CustomerStatus::Unknown => self::STATUS_PAYMENT_NOT_FOUND,
         };
     }
 
