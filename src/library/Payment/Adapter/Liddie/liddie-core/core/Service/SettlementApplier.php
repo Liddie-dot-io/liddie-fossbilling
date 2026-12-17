@@ -65,7 +65,7 @@ final class SettlementApplier
     private function fulfil(Order $order, string $paymentId, Decision $decision, array $payment): ApplyResult
     {
         $received = Decimal::field($payment, 'amountPaid') ?? '?';
-        $currency = \is_string($payment['currency'] ?? null) ? $payment['currency'] : '';
+        $currency = self::currency($payment);
         $paidNote = sprintf(
             'Liddie payment %s settled in full (%s %s received). The order is marked as paid.',
             $paymentId,
@@ -101,6 +101,8 @@ final class SettlementApplier
         }
 
         $this->logger->log('error', 'A payment settled in full for an order that is no longer awaiting payment', ['orderId' => $order->id, 'paymentId' => $paymentId]);
+        // The durable review flag, not only a note: real money arrived for a closed order.
+        $this->orders->holdForReview($order->id);
         $this->noteOnce($order->id, sprintf('orphan:%s', $paymentId), sprintf(
             'Liddie payment %s settled in full (%s %s), but the order is no longer awaiting payment, so it was not marked as paid. Review it: ship the order or refund the payer.',
             $paymentId,
@@ -133,7 +135,7 @@ final class SettlementApplier
         if (($payment['status'] ?? null) === 'PARTIALLY_PAID') {
             $received = Decimal::field($payment, 'amountPaid') ?? '?';
             $invoiced = Decimal::field($payment, 'amount') ?? '?';
-            $currency = \is_string($payment['currency'] ?? null) ? $payment['currency'] : '';
+            $currency = self::currency($payment);
             $this->noteOnce($order->id, sprintf('partial:%s:%s', $paymentId, $received), sprintf(
                 'Liddie payment %s is partially paid: %s of %s %s received so far. Waiting for the rest.',
                 $paymentId,
@@ -144,6 +146,26 @@ final class SettlementApplier
         }
 
         return new ApplyResult($decision, false, false);
+    }
+
+    /**
+     * The read-back ticker for a merchant note. Anything that is not an upper-case ticker
+     * (absent, odd type, markup) is left out: the read-back is untrusted and notes are
+     * rendered by platform admin screens.
+     *
+     * @param array<string, mixed> $payment
+     */
+    private static function currency(array $payment): string
+    {
+        $currency = $payment['currency'] ?? null;
+
+        return \is_string($currency) && preg_match('/^[A-Z0-9_]{2,20}$/D', $currency) === 1 ? $currency : '';
+    }
+
+    /** A merchant note written once per key, for callers that are not applying a decision. */
+    public function noteOnceFor(string $orderId, string $key, string $note): void
+    {
+        $this->noteOnce($orderId, $key, $note);
     }
 
     private function noteOnce(string $orderId, string $key, string $note): void

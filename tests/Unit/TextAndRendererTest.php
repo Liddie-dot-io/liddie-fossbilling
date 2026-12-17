@@ -38,6 +38,10 @@ final class TextAndRendererTest extends TestCase
             self::assertSame(CustomerMessages::forStatus($status), Text::forStatus($status), $status->name);
         }
         self::assertSame(sprintf(CustomerMessages::BELOW_MINIMUM_WITH_AMOUNT, '25.00'), Text::belowMinimum('25'));
+        $uncertain = new PaymentCreationFailed(PaymentCreationFailed::BELOW_MINIMUM, 'internal', null, null, false);
+        self::assertSame(CustomerMessages::forCreationFailure($uncertain), Text::forCreationFailure($uncertain));
+        self::assertSame(CustomerMessages::POSSIBLY_BELOW_MINIMUM, Text::belowMinimum(null, false));
+        self::assertSame(sprintf(CustomerMessages::POSSIBLY_BELOW_MINIMUM_WITH_AMOUNT, '25.00'), Text::belowMinimum('25', false));
     }
 
     /** @return iterable<string, array{0: ?string, 1: ?string}> */

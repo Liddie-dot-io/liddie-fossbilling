@@ -30,12 +30,15 @@ final class PaymentCreationFailed extends \RuntimeException
 
     /**
      * @param string|null $minimumUsd For BELOW_MINIMUM: the minimum in USD when it could be read.
+     * @param bool $minimumCertain For BELOW_MINIMUM: false when a code-less refusal of a EUR total
+     *     inside the exchange-rate band only probably means the minimum (say "may be below").
      */
     public function __construct(
         public readonly string $reason,
         string $message,
         ?\Throwable $previous = null,
         public readonly ?string $minimumUsd = null,
+        public readonly bool $minimumCertain = true,
     ) {
         parent::__construct($message, 0, $previous);
     }

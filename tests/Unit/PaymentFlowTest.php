@@ -107,6 +107,23 @@ final class PaymentFlowTest extends TestCase
         self::assertStringNotContainsString('Payment creation failed', (string) $view->message);
     }
 
+    public function testACodelessRefusalInsideTheExchangeRateBandSaysTheAmountMayBeBelowTheMinimum(): void
+    {
+        $this->h->billing->add(8, '20.00', 'EUR');
+        $this->h->script([
+            ScriptedTransport::json(400, ['error' => 'Payment creation failed']),
+            Fixtures::minimum('USDT_TRC20', 25),
+        ]);
+
+        $view = (new CheckoutFlow($this->h->gateway(['USDT_TRC20', 'LTC'])))->view(8, 'USDT_TRC20', $this->urls);
+
+        self::assertSame(CheckoutView::REFUSED, $view->kind);
+        self::assertSame(PaymentCreationFailed::BELOW_MINIMUM, $view->reason);
+        self::assertSame('This amount may be below the minimum for the selected payment method. Choose another payment method or add items to your order.', $view->message);
+        self::assertStringNotContainsString('Payment creation failed', (string) $view->message);
+        self::assertSame([], $this->h->billing->applied);
+    }
+
     public function testEdgeChallengeOnCreationIsATemporaryMessageWithoutInternals(): void
     {
         $this->h->script([ScriptedTransport::edgeChallenge(), ScriptedTransport::edgeChallenge(), ScriptedTransport::edgeChallenge()]);
@@ -262,9 +279,39 @@ final class PaymentFlowTest extends TestCase
         self::assertTrue($first->ok());
         self::assertTrue($second->ok());
         self::assertSame(7, $first->invoiceId);
+        self::assertCount(1, $this->h->transport->requests, 'The exact replay is answered without a second read-back');
+        self::assertStringContainsString('exact replay', $second->note);
         self::assertSame(1, $this->h->billing->credits(Fixtures::INVOICE));
         self::assertSame(41, $this->h->billing->applied[0]['transactionId'], 'The payment is recorded on the IPN transaction of the winning request');
         self::assertSame(1, Row::int($this->h->row()['paid_transitions'] ?? 0));
+    }
+
+    public function testANewSignedDeliveryOfTheSameEventIsStillReadBack(): void
+    {
+        $this->attached();
+        $this->h->script([Fixtures::ok(Fixtures::payment('FINISHED')), Fixtures::ok(Fixtures::payment('FINISHED'))]);
+
+        (new IpnProcessor($this->h->gateway()))->process(41, Fixtures::ipnFromWebhook(Fixtures::webhook($this->h->now())));
+        $retry = (new IpnProcessor($this->h->gateway()))->process(42, Fixtures::ipnFromWebhook(Fixtures::webhook($this->h->now() + 1)));
+
+        self::assertTrue($retry->ok());
+        self::assertCount(2, $this->h->transport->requests, 'Only identical signed bytes count as a replay');
+        self::assertSame(1, $this->h->billing->credits(Fixtures::INVOICE));
+    }
+
+    public function testOldDeliveryKeysArePrunedAndNoteKeysAreKept(): void
+    {
+        $events = $this->h->gateway()->events();
+        self::assertTrue($events->remember('delivery:' . str_repeat('a', 64)));
+        self::assertTrue($events->remember('liddie:7:note'));
+        $this->h->clock->now = $this->h->clock->now->add(new \DateInterval('P2D'));
+        self::assertTrue($events->remember('delivery:' . str_repeat('b', 64)));
+
+        self::assertSame(1, $events->pruneDeliveries());
+
+        self::assertTrue($events->remember('delivery:' . str_repeat('a', 64)), 'The old delivery key was removed');
+        self::assertFalse($events->remember('delivery:' . str_repeat('b', 64)), 'A fresh delivery key is kept');
+        self::assertFalse($events->remember('liddie:7:note'), 'Note keys are never pruned');
     }
 
     public function testSignedSettledWebhookForACancelledInvoiceIsNotCreditedAndIsReported(): void

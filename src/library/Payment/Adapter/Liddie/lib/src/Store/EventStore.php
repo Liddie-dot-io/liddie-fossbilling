@@ -11,7 +11,9 @@ use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Port\Clock;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Port\ProcessedEvents;
 
 /**
- * Keys of the merchant notes already written, in liddie_event (primary key + INSERT IGNORE).
+ * Keys of the merchant notes already written, and of signed webhook deliveries already
+ * handled (core replay guard, keys "delivery:<sha256>"), in liddie_event (primary key +
+ * INSERT IGNORE).
  */
 final class EventStore implements ProcessedEvents
 {
@@ -35,6 +37,23 @@ final class EventStore implements ProcessedEvents
     public function forget(string $key): void
     {
         $this->db->execute('DELETE FROM liddie_event WHERE event_key = ?', [$key]);
+    }
+
+    /**
+     * Delete delivery keys older than $maxAgeSeconds. A delivery outside the webhook
+     * timestamp window (300 s) is refused before the replay guard, so older keys are dead
+     * weight; note keys are never touched.
+     *
+     * @return int rows deleted
+     */
+    public function pruneDeliveries(int $maxAgeSeconds = 86400): int
+    {
+        $cutoff = $this->clock->now()->setTimezone(new \DateTimeZone('UTC'))->sub(new \DateInterval('PT' . max(600, $maxAgeSeconds) . 'S'));
+
+        return $this->db->execute(
+            'DELETE FROM liddie_event WHERE event_key LIKE ? AND created_at < ?',
+            ['delivery:%', $cutoff->format('Y-m-d H:i:s')],
+        );
     }
 
     /** @return list<string> */

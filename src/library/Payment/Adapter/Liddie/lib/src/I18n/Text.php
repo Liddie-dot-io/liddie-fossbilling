@@ -27,22 +27,30 @@ final class Text
             PaymentCreationFailed::ORDER_NOT_FOUND, PaymentCreationFailed::ORDER_NOT_PAYABLE => self::t('This order cannot be paid. Please contact the store.'),
             PaymentCreationFailed::UNSUPPORTED_CURRENCY => self::t('This payment method does not support the currency of this order.'),
             PaymentCreationFailed::INVALID_AMOUNT => self::t('This order total cannot be paid with this payment method.'),
-            PaymentCreationFailed::BELOW_MINIMUM => self::belowMinimum($invoiceCurrency === null || strtoupper($invoiceCurrency) === 'USD' ? $failure->minimumUsd : null),
+            PaymentCreationFailed::BELOW_MINIMUM => self::belowMinimum($invoiceCurrency === null || strtoupper($invoiceCurrency) === 'USD' ? $failure->minimumUsd : null, $failure->minimumCertain),
             PaymentCreationFailed::ORDER_CHANGED => self::t('Your order changed after the payment started. Please contact the store.'),
             PaymentCreationFailed::TEMPORARY => self::t('The payment could not be started right now. Please try again in a few minutes.'),
             default => self::t('The payment could not be started. Please try again or choose another payment method.'),
         };
     }
 
-    public static function belowMinimum(?string $minimumUsd): string
+    /**
+     * @param bool $certain False when the core could only infer the minimum from a code-less
+     *     refusal (PaymentCreationFailed::$minimumCertain): the payer is told it "may be" below.
+     */
+    public static function belowMinimum(?string $minimumUsd, bool $certain = true): string
     {
         $formatted = self::formatUsd($minimumUsd);
         if ($formatted === null) {
-            return self::t('This amount is below the minimum for the selected payment method. Choose another payment method or add items to your order.');
+            return $certain
+                ? self::t('This amount is below the minimum for the selected payment method. Choose another payment method or add items to your order.')
+                : self::t('This amount may be below the minimum for the selected payment method. Choose another payment method or add items to your order.');
         }
 
         // The core's msgid carries %s; FOSSBilling translations use named placeholders, so it is substituted here.
-        return str_replace('%s', $formatted, self::t('This amount is below the minimum for the selected payment method (%s USD). Choose another payment method or add items to your order.'));
+        return str_replace('%s', $formatted, $certain
+            ? self::t('This amount is below the minimum for the selected payment method (%s USD). Choose another payment method or add items to your order.')
+            : self::t('This amount may be below the minimum for the selected payment method (%s USD). Choose another payment method or add items to your order.'));
     }
 
     /** The confirm step shown before an open, unfunded payment in another coin is cancelled. */

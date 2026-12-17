@@ -18,12 +18,14 @@ final class CheckoutResult
         public readonly ?Outcome $settledOutcome,
         /** True when an existing open payment was reused instead of creating one. */
         public readonly bool $reused,
+        /** The coin of the payment the payer is sent to, when known (null: chosen on the hosted checkout). */
+        public readonly ?string $payCurrency = null,
     ) {
     }
 
-    public static function redirect(string $checkoutUrl, string $paymentId, bool $reused): self
+    public static function redirect(string $checkoutUrl, string $paymentId, bool $reused, ?string $payCurrency = null): self
     {
-        return new self($checkoutUrl, $paymentId, null, $reused);
+        return new self($checkoutUrl, $paymentId, null, $reused, $payCurrency);
     }
 
     public static function alreadySettled(string $paymentId, Outcome $outcome): self

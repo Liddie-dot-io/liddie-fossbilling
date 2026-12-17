@@ -82,7 +82,10 @@ final class CheckoutFlow
                 $this->alerts()->recordCreated($invoiceCurrency);
             }
 
-            return new CheckoutView(CheckoutView::REDIRECT, $coins, $selected, null, null, $result->checkoutUrl, $result->reused);
+            // The core may keep the payer on a funded payment in another coin: show the coin really used.
+            $used = $result->payCurrency !== null && \in_array($result->payCurrency, $coins, true) ? $result->payCurrency : $selected;
+
+            return new CheckoutView(CheckoutView::REDIRECT, $coins, $used, null, null, $result->checkoutUrl, $result->reused);
         }
         $outcome = $result->settledOutcome ?? Outcome::Pending;
         $status = CustomerStatus::fromOutcome($outcome);

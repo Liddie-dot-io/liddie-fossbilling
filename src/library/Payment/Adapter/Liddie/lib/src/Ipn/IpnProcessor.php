@@ -82,6 +82,7 @@ final class IpnProcessor
         }
         $detail = match (true) {
             $response->result === WebhookResponse::IGNORED => 'acknowledged, not for an invoice of this store or nothing to do',
+            $response->result === WebhookResponse::DUPLICATE => 'acknowledged, an exact replay of a delivery already handled (nothing was read back or changed)',
             $response->outcome !== null => 'payment read back from Liddie, decision: ' . $response->outcome->value,
             default => 'acknowledged',
         };

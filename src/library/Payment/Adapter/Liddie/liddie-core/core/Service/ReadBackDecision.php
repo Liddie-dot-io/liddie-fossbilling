@@ -17,11 +17,19 @@ use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Support\Decimal;
  * Without a webhook there is no signed `underpaid` verdict, so a settled payment is
  * fulfilled only when the exact amount received is at least the exact amount invoiced.
  * Anything short, missing or malformed is held (fail closed); a later verified webhook
- * with `underpaid: false` can still move a held order to paid.
+ * with `underpaid: false` can still move a held order to paid, but only when the
+ * read-back shortfall is rounding dust (at most ROUNDING_DUST_PERCENT of the invoice).
  */
 final class ReadBackDecision
 {
     private const OPEN_STATUSES = ['AWAITING_CURRENCY', 'WAITING', 'CONFIRMING', 'CONFIRMED', 'PARTIALLY_PAID', 'SENDING', 'SWEEP_QUEUED', 'SWEEPING'];
+
+    /**
+     * The largest shortfall, in percent of the invoiced amount, that a signed `underpaid: false`
+     * may cover. Liddie documents a tiny remainder from payer-wallet rounding on a fully paid
+     * payment; anything larger contradicts the signed bit and is held like the read-back path.
+     */
+    private const ROUNDING_DUST_PERCENT = 1;
 
     /** @param array<string, mixed> $payment */
     public static function decide(array $payment): Decision
@@ -62,6 +70,11 @@ final class ReadBackDecision
     {
         $outcome = Outcome::fromFulfillment(Fulfillment::decide($webhookPayload, $payment));
 
+        if ($outcome === Outcome::Fulfil && !self::coversInvoice($payment)) {
+            // The signed bit is one source; the read-back amounts are another, and they disagree.
+            $outcome = Outcome::Underpaid;
+        }
+
         return match ($outcome) {
             Outcome::Fulfil => self::screen($payment, new Decision(Outcome::Fulfil)),
             Outcome::Underpaid => new Decision(Outcome::Underpaid, sprintf(
@@ -73,6 +86,26 @@ final class ReadBackDecision
             Outcome::Review => new Decision(Outcome::Review, 'the delivery and the payment read back from Liddie disagree, or the deposit was outside the normal flow'),
             default => new Decision($outcome),
         };
+    }
+
+    /**
+     * Whether the read-back received amount covers the invoiced amount, allowing only
+     * rounding dust (ROUNDING_DUST_PERCENT). Missing or malformed amounts do not cover it.
+     *
+     * @param array<string, mixed> $payment
+     */
+    private static function coversInvoice(array $payment): bool
+    {
+        $invoiced = Decimal::field($payment, 'amount');
+        $received = Decimal::field($payment, 'amountPaid');
+        if ($invoiced === null || $received === null || !Decimal::isPositive($invoiced)) {
+            return false;
+        }
+
+        return Decimal::compare(
+            Decimal::multiplyBy($received, 100),
+            Decimal::multiplyBy($invoiced, 100 - self::ROUNDING_DUST_PERCENT),
+        ) >= 0;
     }
 
     /**

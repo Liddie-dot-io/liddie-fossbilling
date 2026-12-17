@@ -4,6 +4,22 @@ All notable changes to Liddie for FOSSBilling are documented here. The format fo
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- The bundled Liddie plugin core is rebuilt from core commit 109a29d (`liddie-core/`):
+  a signed `underpaid: false` no longer overrides a large shortfall on the read-back; an
+  exact replay of a signed webhook is acknowledged without another read-back; money settled
+  on a closed or cancelled invoice raises the review flag; a payment created under an old
+  store id flags its invoice for review; a coin switch while money is already arriving keeps
+  the payer on the first payment.
+- A code-less refusal whose total is only probably under the minimum now tells the payer the
+  amount "may be below the minimum", as the core does.
+- The payment page shows the coin of the payment the payer is really sent to.
+- The scheduled job deletes webhook replay keys older than one day (the webhook timestamp
+  window is five minutes); merchant note keys are kept.
+
 ## [0.1.1] - 2026-12-17
 
 ### Fixed

@@ -41,6 +41,12 @@ final class Maintenance
         }
 
         try {
+            $this->gateway->events()->pruneDeliveries();
+        } catch (\Throwable $e) {
+            $logger->log('warning', 'Could not prune old Liddie webhook delivery keys; the next run tries again', ['exception' => $e::class]);
+        }
+
+        try {
             $report = $this->gateway->core()->reconciler()->run();
         } catch (\Throwable $e) {
             $logger->log('error', 'Liddie scheduled check failed', ['exception' => $e::class]);

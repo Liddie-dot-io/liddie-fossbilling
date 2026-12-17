@@ -26,6 +26,10 @@ final class CustomerMessages
     public const BELOW_MINIMUM = 'This amount is below the minimum for the selected payment method. Choose another payment method or add items to your order.';
     /** %s is the minimum in USD, formatted by the adapter. */
     public const BELOW_MINIMUM_WITH_AMOUNT = 'This amount is below the minimum for the selected payment method (%s USD). Choose another payment method or add items to your order.';
+    /** A code-less refusal that only probably means the minimum (EUR total inside the rate band). */
+    public const POSSIBLY_BELOW_MINIMUM = 'This amount may be below the minimum for the selected payment method. Choose another payment method or add items to your order.';
+    /** %s is the minimum in USD, formatted by the adapter. */
+    public const POSSIBLY_BELOW_MINIMUM_WITH_AMOUNT = 'This amount may be below the minimum for the selected payment method (%s USD). Choose another payment method or add items to your order.';
     public const ORDER_CHANGED = 'Your order changed after the payment started. Please contact the store.';
     public const TEMPORARY = 'The payment could not be started right now. Please try again in a few minutes.';
     public const REJECTED = 'The payment could not be started. Please try again or choose another payment method.';
@@ -46,7 +50,7 @@ final class CustomerMessages
             PaymentCreationFailed::ORDER_NOT_FOUND, PaymentCreationFailed::ORDER_NOT_PAYABLE => self::ORDER_NOT_PAYABLE,
             PaymentCreationFailed::UNSUPPORTED_CURRENCY => self::UNSUPPORTED_CURRENCY,
             PaymentCreationFailed::INVALID_AMOUNT => self::INVALID_AMOUNT,
-            PaymentCreationFailed::BELOW_MINIMUM => self::BELOW_MINIMUM,
+            PaymentCreationFailed::BELOW_MINIMUM => $failure->minimumCertain ? self::BELOW_MINIMUM : self::POSSIBLY_BELOW_MINIMUM,
             PaymentCreationFailed::ORDER_CHANGED => self::ORDER_CHANGED,
             PaymentCreationFailed::TEMPORARY => self::TEMPORARY,
             default => self::REJECTED,

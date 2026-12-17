@@ -130,12 +130,32 @@ final class PaymentCreator
             return null; // EXPIRED, CANCELLED or FAILED: a new attempt.
         }
         if ($mismatch === null) {
+            $current = self::ticker($payment['currency'] ?? null);
+            if ($settings->payCurrency !== null && $current !== $settings->payCurrency) {
+                if (\in_array($status, self::UNFUNDED_STATUSES, true)) {
+                    // The payer switched coins before paying: retire the old payment and
+                    // start a new attempt in the coin asked for now.
+                    $api->cancelPayment($paymentId);
+                    $this->logger->log('info', 'Cancelled an unfunded payment in another coin than the one now chosen', [
+                        'orderId' => $order->id,
+                        'paymentId' => $paymentId,
+                        'payCurrency' => $settings->payCurrency,
+                    ]);
+
+                    return null;
+                }
+                // Money is already arriving in the first coin: keep the payer on that payment.
+                $this->logger->log('info', 'Kept the payment already receiving money instead of switching coins', [
+                    'orderId' => $order->id,
+                    'paymentId' => $paymentId,
+                ]);
+            }
             $url = $api->checkoutUrl($payment['invoiceUrl'] ?? null);
             if ($url === null) {
                 throw new ApiFailure(ApiFailureKind::UnexpectedResponse, 'The open payment has no usable checkout link');
             }
 
-            return CheckoutResult::redirect($url, $paymentId, true);
+            return CheckoutResult::redirect($url, $paymentId, true, $current);
         }
 
         // The order changed after the payment was created (total, currency, reference).
@@ -192,7 +212,7 @@ final class PaymentCreator
         $this->orders->attachPayment($order->id, $paymentId);
         $this->logger->log('info', 'Payment created', ['orderId' => $order->id, 'paymentId' => $paymentId]);
 
-        return [CheckoutResult::redirect($checkoutUrl, $paymentId, false), $payment];
+        return [CheckoutResult::redirect($checkoutUrl, $paymentId, false, self::ticker($payment['currency'] ?? null) ?? $settings->payCurrency), $payment];
     }
 
     /**
@@ -225,6 +245,12 @@ final class PaymentCreator
         }
 
         return $next;
+    }
+
+    /** An upper-case Liddie ticker, or null for anything else (absent, null, attacker-shaped). */
+    private static function ticker(mixed $value): ?string
+    {
+        return \is_string($value) && preg_match('/^[A-Z0-9_]{2,20}$/D', $value) === 1 ? $value : null;
     }
 
     /** @param array<string, mixed> $payment */
@@ -298,6 +324,7 @@ final class PaymentCreator
             return null;
         }
         $minimum = null;
+        $certain = $coded;
         if ($api !== null) {
             try {
                 $check = $this->minimums->checkWith($api, $settings->payCurrency, $order->currencyCode(), $order->amount);
@@ -305,6 +332,8 @@ final class PaymentCreator
                 if (!$coded && $check->status !== MinimumCheck::BELOW && $check->status !== MinimumCheck::UNCERTAIN) {
                     return null;
                 }
+                // A code-less refusal inside the EUR rate band is only probably the minimum.
+                $certain = $coded || $check->status === MinimumCheck::BELOW;
             } catch (ApiFailure $minimumFailure) {
                 $this->logger->log('warning', 'Could not read the Liddie minimum order to explain a refused payment: ' . $minimumFailure->getMessage(), [
                     'orderId' => $order->id,
@@ -321,8 +350,9 @@ final class PaymentCreator
             'orderId' => $order->id,
             'payCurrency' => $settings->payCurrency,
             'minimumUsd' => $minimum,
+            'certain' => $certain,
         ]);
 
-        return new PaymentCreationFailed(PaymentCreationFailed::BELOW_MINIMUM, 'The order total is below the minimum for the payment method', $e, $minimum);
+        return new PaymentCreationFailed(PaymentCreationFailed::BELOW_MINIMUM, 'The order total is below the minimum for the payment method', $e, $minimum, $certain);
     }
 }

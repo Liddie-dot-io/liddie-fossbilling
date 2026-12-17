@@ -15,6 +15,7 @@ use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Domain\Settings;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Port\Clock;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Port\Logger;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Port\OrderStore;
+use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Port\ProcessedEvents;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Port\SettingsStore;
 use LiddieFOSSBilling\Vendor\Liddie\Webhook;
 
@@ -42,6 +43,8 @@ final class WebhookHandler
         private readonly SettlementApplier $applier,
         private readonly Logger $logger,
         private readonly Clock $clock,
+        /** Remembers signed deliveries already handled, so an exact replay costs no read-back. Optional for older adapters. */
+        private readonly ?ProcessedEvents $deliveries = null,
     ) {
     }
 
@@ -93,6 +96,39 @@ final class WebhookHandler
         }
         $context = ['paymentId' => $paymentId, 'event' => $verified->event, 'dedupeKey' => $verified->dedupeKey];
 
+        // An exact replay (same signed bytes, inside the timestamp window) was already handled:
+        // answer it without another authenticated read-back, which would spend the merchant's
+        // shared rate limit. A delivery that ended in a retry is forgotten, so its retry runs.
+        // Money state never depends on this set: markPaid() stays the compare-and-set.
+        $replayKey = 'delivery:' . hash('sha256', self::header($headers, 'x-liddie-timestamp') . '.' . $rawBody);
+        if ($this->deliveries !== null && !$this->deliveries->remember($replayKey)) {
+            $this->logger->log('info', 'Webhook: exact replay of a delivery already handled; acknowledged without a read-back', $context);
+
+            return WebhookResponse::duplicate();
+        }
+        try {
+            $response = $this->settle($payload, $paymentId, $verified->event, $settings, $context);
+        } catch (\Throwable $e) {
+            $this->deliveries?->forget($replayKey);
+            throw $e;
+        }
+        if ($response->httpStatus >= 300) {
+            $this->deliveries?->forget($replayKey);
+        }
+
+        return $response;
+    }
+
+    /**
+     * Environment check, read-back, binding, decision and apply for a verified delivery.
+     *
+     * @param array<string, mixed> $payload
+     * @param array<string, bool|float|int|string|null> $context
+     * @throws ApiFailure
+     */
+    private function settle(array $payload, string $paymentId, string $event, Settings $settings, array $context): WebhookResponse
+    {
+
         // A sandbox delivery is marked livemode:false; production deliveries carry no marker.
         $sandboxDelivery = ($payload['livemode'] ?? null) === false;
         if ($sandboxDelivery !== ($settings->environment === Environment::Sandbox)) {
@@ -118,6 +154,7 @@ final class WebhookHandler
             $orderId = $this->orderOfParent($api, $payment, $settings);
         }
         if ($orderId === null) {
+            $this->flagOwnPaymentOfAnotherStoreId($payment, $paymentId, $context);
             $this->logger->log('info', 'Webhook ignored: the payment was not created by this store', $context);
 
             return WebhookResponse::ignored();
@@ -134,7 +171,7 @@ final class WebhookHandler
             ? self::mismatchDecision($mismatch, $payment)
             : ReadBackDecision::decideWithWebhook($payload, $payment);
 
-        if ($decision->outcome === Outcome::Pending && $verified->event === Fulfillment::FINAL_EVENT) {
+        if ($decision->outcome === Outcome::Pending && $event === Fulfillment::FINAL_EVENT) {
             if (\in_array($payment['status'] ?? null, self::MONEY_MOVING_STATUSES, true)) {
                 // payment.finished is sent once and settlement is visibly under way: make Liddie retry.
                 $this->logger->log('info', 'Webhook: final event received before the read-back shows settlement; asking Liddie to retry', $context);
@@ -152,6 +189,50 @@ final class WebhookHandler
         $this->logger->log('info', 'Webhook processed', $context + ['orderId' => $order->id, 'outcome' => $decision->outcome->value, 'markedPaid' => $result->markedPaid]);
 
         return WebhookResponse::accepted($decision->outcome);
+    }
+
+    /**
+     * A payment whose metadata names another store id is never applied. When the order it
+     * names nevertheless lists this exact payment id, the store id changed after the payment
+     * was created (for example a reinstall): flag that order for review with a note instead
+     * of ignoring the money silently. Nothing is paid; the binding still does not hold.
+     *
+     * @param array<string, mixed> $payment
+     * @param array<string, bool|float|int|string|null> $context
+     */
+    private function flagOwnPaymentOfAnotherStoreId(array $payment, string $paymentId, array $context): void
+    {
+        $metadata = $payment['metadata'] ?? null;
+        $orderId = \is_array($metadata) ? ($metadata[PaymentBinding::META_ORDER] ?? null) : null;
+        if (!\is_string($orderId) || preg_match('/^[A-Za-z0-9_-]{1,64}$/D', $orderId) !== 1) {
+            return;
+        }
+        $order = $this->orders->find($orderId);
+        if ($order === null || !$order->hasPayment($paymentId)) {
+            return;
+        }
+        $this->logger->log('warning', 'Webhook: a payment of this order carries another store id; flagged for review', $context + ['orderId' => $orderId]);
+        $this->orders->holdForReview($orderId);
+        $this->applier->noteOnceFor($orderId, sprintf('store-id:%s', $paymentId), sprintf(
+            'Liddie payment %s was created for this order under another store id (was the plugin reinstalled?), so it is not applied automatically. Check it in the Liddie dashboard, then fulfil or refund the order by hand.',
+            $paymentId,
+        ));
+    }
+
+    /**
+     * One request header, matched case-insensitively ('' when absent).
+     *
+     * @param array<string, string|list<string>> $headers
+     */
+    private static function header(array $headers, string $name): string
+    {
+        foreach ($headers as $key => $value) {
+            if (strtolower((string) $key) === $name) {
+                return \is_array($value) ? ($value[0] ?? '') : $value;
+            }
+        }
+
+        return '';
     }
 
     /**
