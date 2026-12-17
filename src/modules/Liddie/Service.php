@@ -199,8 +199,14 @@ class Service implements InjectionAwareInterface
         if ($primary !== null) {
             $config = \LiddieFOSSBilling\Config\GatewayConfig::fromArray($primary['config']);
             $configured = $config->isComplete();
-            $offered = $config->payCurrencies;
+            $published = $configured ? FossFactory::gateway($di, $primary['config'])->minimums()->published() : [];
+            $offered = Dashboard::offeredCurrencies($config->payCurrencies, $published);
             $environment = $config->environment->value;
+        }
+        $recent = $dashboard->recent();
+        $statuses = $dashboard->invoiceStatuses(array_map(static fn (array $row): int => $row['invoiceId'], $recent));
+        foreach ($recent as $index => $row) {
+            $recent[$index]['invoiceStatus'] = $statuses[$row['invoiceId']] ?? null;
         }
 
         return [
@@ -219,7 +225,7 @@ class Service implements InjectionAwareInterface
             // gateway runs, so a webhook that could not be completed is not redelivered.
             'fastcgi' => \function_exists('fastcgi_finish_request'),
             'counts' => $dashboard->counts(),
-            'recent' => $dashboard->recent(),
+            'recent' => $recent,
             'last_cron' => $di['mod_service']('system')->getParamValue('last_cron_exec'),
             'version' => LiddieGateway::VERSION,
         ];

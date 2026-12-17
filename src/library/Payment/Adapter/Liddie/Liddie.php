@@ -120,7 +120,7 @@ class Payment_Adapter_Liddie implements FOSSBilling\InjectionAwareInterface
                 GatewayConfig::FIELD_PAY_CURRENCIES => [
                     'multiselect', [
                         'label' => __trans('Currencies offered at checkout'),
-                        'description' => __trans('The payer picks one of these before paying. Select none to let the payer choose on the Liddie checkout page. Each currency has a minimum payment amount.'),
+                        'description' => __trans('The payer picks one of these before paying. Select none to let the payer choose on the Liddie checkout page. Each currency has a minimum payment amount; the Liddie page under Extensions lists it next to each selected currency.'),
                         'multiOptions' => CoinCatalogue::options(),
                     ],
                 ],

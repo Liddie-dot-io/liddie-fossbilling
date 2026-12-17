@@ -96,4 +96,25 @@ final class MaintenanceTest extends TestCase
         self::assertSame('Liddie payment needs review.', $recent[0]['notes'][0]['note']);
         self::assertSame(['awaiting' => 2, 'review' => 1, 'paid' => 0, 'due' => 0], $dashboard->counts());
     }
+    public function testDashboardReadsTheInvoiceStatusSeparatelyFromThePaymentState(): void
+    {
+        $this->h->db->execute('CREATE TABLE invoice (id INTEGER PRIMARY KEY, status TEXT)');
+        $this->h->db->execute("INSERT INTO invoice (id, status) VALUES (7, 'paid'), (8, 'canceled')");
+
+        $statuses = (new Dashboard($this->h->db))->invoiceStatuses([7, 8, 9, 0]);
+
+        self::assertSame([7 => 'paid', 8 => 'canceled'], $statuses);
+        self::assertSame([], (new Dashboard($this->h->db))->invoiceStatuses([]));
+    }
+
+    public function testDashboardNamesTheOfferedCurrenciesWithTheirPublishedMinimum(): void
+    {
+        $offered = Dashboard::offeredCurrencies(['LTC', 'USDT_TRC20', 'XRP'], ['LTC' => '5', 'USDT_TRC20' => '25']);
+
+        self::assertSame([
+            ['code' => 'LTC', 'name' => 'Litecoin (LTC)', 'minimum' => '5.00 USD'],
+            ['code' => 'USDT_TRC20', 'name' => 'Tether USD (USDT) on TRON (TRC-20)', 'minimum' => '25.00 USD'],
+            ['code' => 'XRP', 'name' => 'XRP (XRP) on XRP Ledger', 'minimum' => null],
+        ], $offered);
+    }
 }

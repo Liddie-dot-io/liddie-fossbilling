@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace LiddieFOSSBilling\Admin;
 
+use LiddieFOSSBilling\Checkout\CoinCatalogue;
+use LiddieFOSSBilling\Checkout\CodedMinimum;
 use LiddieFOSSBilling\Db\Database;
 use LiddieFOSSBilling\Db\Row;
 use LiddieFOSSBilling\Db\Schema;
@@ -69,6 +71,50 @@ final class Dashboard
                 'paidBy' => \is_string($row['paid_by_payment_id'] ?? null) ? $row['paid_by_payment_id'] : null,
                 'updatedAt' => Row::str($row['updated_at']),
                 'notes' => $notes,
+            ];
+        }
+
+        return $result;
+    }
+    /**
+     * The FOSSBilling status of each invoice (unpaid, paid, refunded, canceled), shown next to
+     * the Liddie payment state: the two answer different questions and can differ.
+     *
+     * @param list<int> $invoiceIds
+     * @return array<int, string>
+     */
+    public function invoiceStatuses(array $invoiceIds): array
+    {
+        $ids = array_values(array_unique(array_filter($invoiceIds, static fn (int $id): bool => $id > 0)));
+        if ($ids === []) {
+            return [];
+        }
+        $statuses = [];
+        $rows = $this->db->fetchAll('SELECT id, status FROM invoice WHERE id IN (' . implode(', ', array_fill(0, \count($ids), '?')) . ')', $ids);
+        foreach ($rows as $row) {
+            $statuses[Row::int($row['id'] ?? null)] = Row::str($row['status'] ?? null);
+        }
+
+        return $statuses;
+    }
+
+    /**
+     * The currencies offered at checkout for the admin summary: the full name and, when
+     * Liddie published one, the minimum payment in USD.
+     *
+     * @param list<string> $coins
+     * @param array<string, string> $publishedUsd Ticker => minimum in USD (Minimums::published()).
+     * @return list<array{code: string, name: string, minimum: ?string}>
+     */
+    public static function offeredCurrencies(array $coins, array $publishedUsd): array
+    {
+        $result = [];
+        foreach ($coins as $coin) {
+            $minimum = isset($publishedUsd[$coin]) ? CodedMinimum::of($publishedUsd[$coin], 'USD') : null;
+            $result[] = [
+                'code' => $coin,
+                'name' => CoinCatalogue::description($coin),
+                'minimum' => $minimum === null ? null : $minimum->display() . ' USD',
             ];
         }
 

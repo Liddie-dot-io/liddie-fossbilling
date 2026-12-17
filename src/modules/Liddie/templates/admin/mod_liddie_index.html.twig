@@ -18,14 +18,29 @@
     </ol>
 {% endblock %}
 
+{% macro alert(tone, icon, title, text, extra_class) %}
+    <div class="alert alert-{{ tone }} {{ extra_class }}" role="{{ tone == 'danger' or tone == 'warning' ? 'alert' : 'status' }}">
+        <div class="d-flex">
+            <div>
+                <svg class="icon alert-icon" aria-hidden="true"><use href="#{{ icon }}" /></svg>
+            </div>
+            <div>
+                <h4 class="alert-title">{{ title }}</h4>
+                <div class="text-secondary">{{ text }}</div>
+            </div>
+        </div>
+    </div>
+{% endmacro %}
+
 {% block content %}
+    {% import _self as ui %}
     {% set gw = liddie.gateway %}
     {% set counts = liddie.counts %}
     {% set asset_base = '/library/Payment/Adapter/Liddie/assets'|url(area: 'client') ~ '/' %}
 
     <div class="card mb-3">
-        <div class="card-header">
-            <div class="d-flex align-items-center gap-3 flex-wrap">
+        <div class="card-header flex-wrap gap-3">
+            <div class="d-flex align-items-center gap-3">
                 <img src="{{ asset_base }}liddie.svg" alt="Liddie" height="26" style="height:26px;width:auto" class="liddie-logo-light">
                 <img src="{{ asset_base }}liddie-dark.svg" alt="Liddie" height="26" style="height:26px;width:auto" class="liddie-logo-dark">
                 <div>
@@ -34,7 +49,7 @@
                 </div>
             </div>
             {% if gw %}
-                <div class="card-actions d-flex gap-2 flex-wrap">
+                <div class="card-actions btn-list flex-nowrap">
                     <a class="btn btn-outline-secondary" href="{{ ('invoice/gateway/' ~ gw.id)|url }}">
                         <svg class="icon"><use href="#settings" /></svg>
                         {{ 'Gateway settings'|trans }}
@@ -58,8 +73,16 @@
         {% if not gw %}
             <div class="card-body">
                 <div class="alert alert-info mb-0" role="status">
-                    {{ 'The Liddie payment gateway is not installed yet. Open Payment gateways, install Liddie, enter your API key and webhook signing secret, then come back here to test the connection.'|trans }}
-                    <a href="{{ 'invoice/gateways'|url }}" class="alert-link">{{ 'Payment gateways'|trans }}</a>
+                    <div class="d-flex">
+                        <div>
+                            <svg class="icon alert-icon" aria-hidden="true"><use href="#info-circle" /></svg>
+                        </div>
+                        <div>
+                            <h4 class="alert-title">{{ 'The Liddie payment gateway is not installed yet'|trans }}</h4>
+                            <div class="text-secondary">{{ 'Open Payment gateways, install Liddie, enter your API key and webhook signing secret, then come back here to test the connection.'|trans }}</div>
+                            <div class="mt-2"><a href="{{ 'invoice/gateways'|url }}" class="btn btn-sm btn-primary">{{ 'Payment gateways'|trans }}</a></div>
+                        </div>
+                    </div>
                 </div>
             </div>
         {% else %}
@@ -67,18 +90,14 @@
                 <div id="liddie-connection-result" class="alert d-none" role="status"></div>
 
                 {% for warning in liddie.warnings %}
-                    <div class="alert alert-warning" role="alert">{{ warning }}</div>
+                    {{ ui.alert('warning', 'alert-triangle', 'Payments will be refused'|trans, warning, 'liddie-setup-warning') }}
                 {% endfor %}
 
                 {% if counts.due > 0 %}
-                    <div class="alert alert-danger" role="alert">
-                        {{ ':count paid Liddie payment(s) could not be applied to their invoice yet. The scheduled check retries them; if this persists, check the FOSSBilling error log.'|trans({':count': counts.due}) }}
-                    </div>
+                    {{ ui.alert('danger', 'alert-triangle', 'Paid payments not applied yet'|trans, ':count paid Liddie payment(s) could not be applied to their invoice yet. The scheduled check retries them; if this persists, check the FOSSBilling error log.'|trans({':count': counts.due}), '') }}
                 {% endif %}
                 {% if gw.count > 1 %}
-                    <div class="alert alert-warning" role="alert">
-                        {{ 'More than one Liddie payment gateway is installed. The scheduled check and this page use the enabled one with the lowest ID; remove the others.'|trans }}
-                    </div>
+                    {{ ui.alert('warning', 'alert-triangle', 'More than one Liddie gateway'|trans, 'More than one Liddie payment gateway is installed. The scheduled check and this page use the enabled one with the lowest ID; remove the others.'|trans, '') }}
                 {% endif %}
 
                 <div class="datagrid">
@@ -87,9 +106,9 @@
                         <div class="datagrid-content">
                             {{ gw.title }}
                             {% if gw.enabled %}
-                                <span class="badge bg-success-lt">{{ 'Enabled'|trans }}</span>
+                                <span class="badge text-nowrap bg-success-lt">{{ 'Enabled'|trans }}</span>
                             {% else %}
-                                <span class="badge bg-secondary-lt">{{ 'Disabled'|trans }}</span>
+                                <span class="badge text-nowrap bg-secondary-lt">{{ 'Disabled'|trans }}</span>
                             {% endif %}
                         </div>
                     </div>
@@ -97,9 +116,9 @@
                         <div class="datagrid-title">{{ 'Environment'|trans }}</div>
                         <div class="datagrid-content">
                             {% if gw.environment == 'sandbox' %}
-                                <span class="badge bg-warning-lt">{{ 'Sandbox (test mode)'|trans }}</span>
+                                <span class="badge text-nowrap bg-warning-lt">{{ 'Sandbox (test mode)'|trans }}</span>
                             {% else %}
-                                <span class="badge bg-primary-lt">{{ 'Live'|trans }}</span>
+                                <span class="badge text-nowrap bg-primary-lt">{{ 'Live'|trans }}</span>
                             {% endif %}
                         </div>
                     </div>
@@ -107,19 +126,23 @@
                         <div class="datagrid-title">{{ 'Credentials'|trans }}</div>
                         <div class="datagrid-content">
                             {% if gw.configured %}
-                                <span class="badge bg-success-lt">{{ 'API key and signing secret saved'|trans }}</span>
+                                <span class="badge text-nowrap bg-success-lt">{{ 'API key and signing secret saved'|trans }}</span>
                             {% else %}
-                                <span class="badge bg-danger-lt">{{ 'Missing for this environment'|trans }}</span>
+                                <span class="badge text-nowrap bg-danger-lt">{{ 'Missing for this environment'|trans }}</span>
                             {% endif %}
                         </div>
                     </div>
-                    <div class="datagrid-item">
+                    <div class="datagrid-item liddie-currencies">
                         <div class="datagrid-title">{{ 'Currencies offered'|trans }}</div>
                         <div class="datagrid-content">
                             {% if gw.currencies is empty %}
                                 {{ 'Chosen on the Liddie checkout page'|trans }}
                             {% else %}
-                                {{ gw.currencies|join(', ') }}
+                                <ul class="list-unstyled mb-0 liddie-currency-list">
+                                    {% for coin in gw.currencies %}
+                                        <li>{{ coin.name }}{% if coin.minimum %} <span class="text-secondary">{{ 'minimum :amount'|trans({':amount': coin.minimum}) }}</span>{% endif %}</li>
+                                    {% endfor %}
+                                </ul>
                             {% endif %}
                         </div>
                     </div>
@@ -143,13 +166,13 @@
                         </button>
                     </div>
                     <div class="form-hint">{{ 'Webhooks are notifications only: every payment is read back from Liddie with your API key before an invoice is marked as paid.'|trans }}</div>
-                    {% if liddie.fastcgi %}
-                        <div class="form-hint text-warning">{{ 'This server runs PHP through FastCGI (PHP-FPM). FOSSBilling then acknowledges every webhook before the gateway processes it, so Liddie does not deliver again a webhook that could not be completed. Keep the FOSSBilling cron running every 5 minutes: the scheduled check reads back every open payment and applies it.'|trans }}</div>
-                    {% endif %}
-                    {% if gw.webhook_url starts with 'http://' %}
-                        <div class="form-hint text-warning">{{ 'This address is not HTTPS. Serve FOSSBilling over a public HTTPS address for webhooks and the return to your site; until then, payments are applied by the scheduled check (cron).'|trans }}</div>
-                    {% endif %}
                 </div>
+                {% if gw.webhook_url starts with 'http://' %}
+                    {{ ui.alert('warning', 'alert-triangle', 'The webhook address is not HTTPS'|trans, 'Serve FOSSBilling over a public HTTPS address for webhooks and the return to your site. Until then, payments are applied by the scheduled check (cron).'|trans, 'mt-3 mb-0') }}
+                {% endif %}
+                {% if liddie.fastcgi %}
+                    {{ ui.alert('info', 'info-circle', 'Keep the cron running'|trans, 'This server runs PHP through FastCGI (PHP-FPM), so FOSSBilling acknowledges every webhook before the gateway processes it and Liddie does not deliver it again. The scheduled check, every 5 minutes with the FOSSBilling cron, reads back every open payment and applies it.'|trans, 'mt-3 mb-0') }}
+                {% endif %}
             </div>
         {% endif %}
     </div>
@@ -185,7 +208,8 @@
                     <thead>
                         <tr>
                             <th scope="col">{{ 'Invoice'|trans }}</th>
-                            <th scope="col">{{ 'Status'|trans }}</th>
+                            <th scope="col">{{ 'Invoice status'|trans }}</th>
+                            <th scope="col">{{ 'Liddie payment'|trans }}</th>
                             <th scope="col">{{ 'Payment ID'|trans }}</th>
                             <th scope="col">{{ 'Latest note'|trans }}</th>
                             <th scope="col" class="w-1"></th>
@@ -195,20 +219,37 @@
                         {% for row in liddie.recent %}
                             <tr>
                                 <td><a href="{{ ('invoice/manage/' ~ row.invoiceId)|url }}">#{{ row.invoiceId }}</a></td>
-                                <td>
-                                    {% if row.state == 'paid' %}
-                                        <span class="badge bg-success-lt">{{ 'Paid'|trans }}</span>
-                                    {% elseif row.state == 'on_hold' %}
-                                        <span class="badge bg-warning-lt">{{ 'On hold'|trans }}</span>
+                                <td class="text-nowrap">
+                                    {% if row.invoiceStatus == 'paid' %}
+                                        <span class="badge text-nowrap bg-success-lt">{{ 'Paid'|trans }}</span>
+                                    {% elseif row.invoiceStatus == 'unpaid' %}
+                                        <span class="badge text-nowrap bg-secondary-lt">{{ 'Unpaid'|trans }}</span>
+                                    {% elseif row.invoiceStatus == 'refunded' %}
+                                        <span class="badge text-nowrap bg-info-lt">{{ 'Refunded'|trans }}</span>
+                                    {% elseif row.invoiceStatus == 'canceled' %}
+                                        <span class="badge text-nowrap bg-secondary-lt">{{ 'Canceled'|trans }}</span>
+                                    {% elseif row.invoiceStatus %}
+                                        <span class="badge text-nowrap bg-secondary-lt">{{ row.invoiceStatus|capitalize }}</span>
                                     {% else %}
-                                        <span class="badge bg-secondary-lt">{{ 'Awaiting payment'|trans }}</span>
+                                        <span class="text-secondary">{{ 'Deleted'|trans }}</span>
+                                    {% endif %}
+                                </td>
+                                <td>
+                                    <div class="d-flex flex-wrap gap-1">
+                                    {% if row.state == 'paid' %}
+                                        <span class="badge text-nowrap bg-success-lt">{{ 'Paid'|trans }}</span>
+                                    {% elseif row.state == 'on_hold' %}
+                                        <span class="badge text-nowrap bg-warning-lt">{{ 'On hold'|trans }}</span>
+                                    {% else %}
+                                        <span class="badge text-nowrap bg-secondary-lt">{{ 'Awaiting payment'|trans }}</span>
                                     {% endif %}
                                     {% if row.needsReview %}
-                                        <span class="badge bg-warning-lt">{{ 'Needs review'|trans }}</span>
+                                        <span class="badge text-nowrap bg-warning-lt">{{ 'Needs review'|trans }}</span>
                                     {% endif %}
                                     {% if row.fulfilmentDue %}
-                                        <span class="badge bg-danger-lt">{{ 'Awaiting application'|trans }}</span>
+                                        <span class="badge text-nowrap bg-danger-lt">{{ 'Awaiting application'|trans }}</span>
                                     {% endif %}
+                                    </div>
                                 </td>
                                 <td class="font-monospace small">
                                     {% for pid in row.paymentIds %}
@@ -232,7 +273,7 @@
                             </tr>
                         {% else %}
                             <tr>
-                                <td colspan="5" class="text-center text-secondary py-4">{{ 'No Liddie payments yet.'|trans }}</td>
+                                <td colspan="6" class="text-center text-secondary py-4">{{ 'No Liddie payments yet.'|trans }}</td>
                             </tr>
                         {% endfor %}
                     </tbody>
@@ -243,6 +284,9 @@
 
     <style>
         .liddie-logo-dark { display: none; }
+        .liddie-currencies { grid-column: 1 / -1; order: 1; }
+        .liddie-currency-list { columns: 18rem; column-gap: 2rem; }
+        .liddie-currency-list li { break-inside: avoid; }
         [data-bs-theme=dark] .liddie-logo-light { display: none; }
         [data-bs-theme=dark] .liddie-logo-dark { display: inline; }
     </style>
@@ -250,17 +294,27 @@
 
 {% block js %}
     <script>
+        const liddieText = {
+            notConfigured: '{{ 'The gateway is not configured; nothing was checked.'|trans|e('js') }}',
+            checked: '{{ 'Checked :checked invoice(s): :paid marked as paid, :held held for review.'|trans|e('js') }}',
+            copied: '{{ 'Webhook URL copied'|trans|e('js') }}',
+            copyFailed: '{{ 'The webhook URL could not be copied. It is selected: press Ctrl+C (Cmd+C on a Mac) to copy it.'|trans|e('js') }}',
+        };
+
         function liddieAfterTest(result) {
             const box = document.getElementById('liddie-connection-result');
             if (!box || !result) {
                 return;
             }
-            const warnings = Array.isArray(result.warnings) ? result.warnings.filter((w) => typeof w === 'string') : [];
+            // Warnings already shown on this page are not repeated in the result.
+            const shown = new Set(Array.from(document.querySelectorAll('.liddie-setup-warning .text-secondary'), (node) => node.textContent.trim()));
+            const warnings = Array.isArray(result.warnings) ? result.warnings.filter((w) => typeof w === 'string' && !shown.has(w.trim())) : [];
             box.classList.remove('d-none', 'alert-success', 'alert-warning', 'alert-danger');
             box.classList.add(!result.ok ? 'alert-danger' : (warnings.length > 0 ? 'alert-warning' : 'alert-success'));
+            box.setAttribute('role', result.ok ? 'status' : 'alert');
             box.replaceChildren();
             const head = document.createElement('div');
-            head.textContent = result.message;
+            head.textContent = typeof result.message === 'string' ? result.message : '';
             box.appendChild(head);
             if (warnings.length > 0) {
                 const list = document.createElement('ul');
@@ -272,9 +326,6 @@
                 }
                 box.appendChild(list);
             }
-            if (result.ok && warnings.length === 0) {
-                FOSSBilling.message(result.message);
-            }
         }
 
         function liddieAfterCheck(result) {
@@ -282,10 +333,10 @@
                 return;
             }
             if (!result.ran) {
-                FOSSBilling.message(`{{ 'The gateway is not configured; nothing was checked.'|trans }}`);
+                FOSSBilling.message(liddieText.notConfigured, 'error');
                 return;
             }
-            FOSSBilling.message(`{{ 'Checked :checked invoice(s): :paid marked as paid, :held held for review.'|trans }}`
+            FOSSBilling.message(liddieText.checked
                 .replace(':checked', String(result.checked))
                 .replace(':paid', String(result.paid))
                 .replace(':held', String(result.held)));
@@ -294,11 +345,16 @@
 
         document.getElementById('liddie-copy-webhook')?.addEventListener('click', async () => {
             const input = document.getElementById('liddie-webhook-url');
+            if (!input) {
+                return;
+            }
             try {
                 await navigator.clipboard.writeText(input.value);
-                FOSSBilling.message(`{{ 'Webhook URL copied'|trans }}`);
+                FOSSBilling.message(liddieText.copied);
             } catch (e) {
+                input.focus();
                 input.select();
+                FOSSBilling.message(liddieText.copyFailed, 'error');
             }
         });
     </script>
