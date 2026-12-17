@@ -10,6 +10,8 @@ use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Api\ApiFailure;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Api\ApiFailureKind;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Domain\Environment;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Domain\Settings;
+use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Settings\PaymentLifetime;
+use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Settings\SettingsValidator;
 
 /**
  * The Liddie gateway configuration as FOSSBilling stores it (pay_gateway.config plus the
@@ -25,7 +27,18 @@ final class GatewayConfig
     public const FIELD_TEST_API_KEY = 'test_api_key';
     public const FIELD_TEST_WEBHOOK_SECRET = 'test_webhook_secret';
     public const FIELD_PAY_CURRENCIES = 'pay_currencies';
-    public const FIELD_EXPIRES_IN = 'expires_in';
+    /**
+     * The payment lifetime the merchant types, in minutes (1 to 2880; empty for the Liddie
+     * default). Sent to Liddie in seconds.
+     */
+    public const FIELD_EXPIRES_IN_MINUTES = SettingsValidator::FIELD_EXPIRES_IN_MINUTES;
+
+    /**
+     * The payment lifetime in seconds, as releases up to 0.2.1 stored it. Read only while
+     * the minutes field is absent (LifetimeMinutes moves it to that field once), rounded to
+     * whole minutes like every other Liddie plugin.
+     */
+    public const LEGACY_FIELD_EXPIRES_IN = 'expires_in';
 
     public const SECRET_FIELDS = [self::FIELD_API_KEY, self::FIELD_WEBHOOK_SECRET, self::FIELD_TEST_API_KEY, self::FIELD_TEST_WEBHOOK_SECRET];
 
@@ -66,11 +79,9 @@ final class GatewayConfig
             }
         }
 
-        $expires = null;
-        $expiresRaw = trim(self::string($config[self::FIELD_EXPIRES_IN] ?? ''));
-        if (preg_match('/^\d{2,6}$/D', $expiresRaw) === 1 && (int) $expiresRaw >= Settings::MIN_EXPIRES_IN && (int) $expiresRaw <= Settings::MAX_EXPIRES_IN) {
-            $expires = (int) $expiresRaw;
-        }
+        // An invalid stored lifetime is a problem (problems()); the payment uses the Liddie default.
+        $expires = self::lifetime($config);
+        $expires = $expires === false ? null : $expires;
         $gatewayId = $config['gateway_id'] ?? 0;
 
         return new self($environment, $key, $secret, $currencies, $expires, \is_int($gatewayId) || (\is_string($gatewayId) && ctype_digit($gatewayId)) ? (int) $gatewayId : 0);
@@ -111,9 +122,9 @@ final class GatewayConfig
         } elseif (preg_match('/^[0-9a-fA-F]{64}$/D', $parsed->webhookSecret) !== 1) {
             $problems[] = 'The webhook signing secret is the 64-character hexadecimal value shown once in the Liddie dashboard (Webhooks).';
         }
-        $expiresRaw = trim(self::string($config[self::FIELD_EXPIRES_IN] ?? ''));
-        if ($expiresRaw !== '' && $parsed->expiresInSeconds === null) {
-            $problems[] = 'The payment lifetime must be between 60 and 172800 seconds, or empty for the Liddie default.';
+        if (self::lifetime($config) === false) {
+            // Core Terms::PAYMENT_LIFETIME_ERROR (ConfigTest asserts it).
+            $problems[] = 'The payment lifetime must be between 1 and 2880 minutes, or empty for the Liddie default.';
         }
 
         return $problems;
@@ -164,6 +175,52 @@ final class GatewayConfig
     public function __serialize(): array
     {
         throw new \LogicException('GatewayConfig cannot be serialized');
+    }
+
+    /**
+     * The legacy seconds value converted to the minutes the form shows, as a string ('' for
+     * the Liddie default), or null when it is not a valid lifetime and must stay as it is.
+     */
+    public static function legacyMinutes(mixed $seconds): ?string
+    {
+        $raw = \is_string($seconds) || \is_int($seconds) ? trim((string) $seconds) : null;
+        if ($raw === '') {
+            return '';
+        }
+        if ($raw === null || preg_match('/^\d{2,6}$/D', $raw) !== 1 || (int) $raw < Settings::MIN_EXPIRES_IN || (int) $raw > Settings::MAX_EXPIRES_IN) {
+            return null;
+        }
+        $minutes = PaymentLifetime::toMinutes((int) $raw);
+
+        return $minutes === null ? null : (string) $minutes;
+    }
+
+    /**
+     * The lifetime in seconds: null for the Liddie default, false when the stored value is
+     * not a valid lifetime (a problem for the merchant; the payment then uses the default).
+     *
+     * @param array<array-key, mixed> $config
+     */
+    private static function lifetime(array $config): int|false|null
+    {
+        if (\array_key_exists(self::FIELD_EXPIRES_IN_MINUTES, $config)) {
+            $minutes = $config[self::FIELD_EXPIRES_IN_MINUTES];
+            $seconds = PaymentLifetime::formToSeconds($minutes ?? '');
+            if ($seconds === null) {
+                return false;
+            }
+
+            return $seconds === '' ? null : (int) $seconds;
+        }
+        if (!\array_key_exists(self::LEGACY_FIELD_EXPIRES_IN, $config)) {
+            return null;
+        }
+        $minutes = self::legacyMinutes($config[self::LEGACY_FIELD_EXPIRES_IN]);
+        if ($minutes === null) {
+            return false;
+        }
+
+        return $minutes === '' ? null : PaymentLifetime::toSeconds((int) $minutes);
     }
 
     private static function string(mixed $value): string

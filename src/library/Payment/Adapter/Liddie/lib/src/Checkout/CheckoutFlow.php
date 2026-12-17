@@ -78,6 +78,13 @@ final class CheckoutFlow
         PaymentCreationFailed::ORDER_CHANGED,
     ];
 
+    /**
+     * The tone of a refusal the payer resolves by choosing another payment method (below the
+     * minimum, a currency Liddie does not take): the same warning alert for both, so the
+     * payer reads one style for one kind of refusal. Store-level failures stay 'danger'.
+     */
+    private const PAYER_ACTION_TONE = 'warning';
+
     /** How long a display-currency refusal is trusted to refuse that invoice currency locally. */
     public const CURRENCY_REFUSAL_SECONDS = 900;
 
@@ -171,7 +178,7 @@ final class CheckoutFlow
             [$amount, $currency] = self::lowest($minimums);
 
             // No coin is chosen: every offered coin is below, so the sentence says "to pay with crypto".
-            return self::refused(PaymentCreationFailed::BELOW_MINIMUM, Text::belowMinimum($amount, $currency, true, null), 'warning');
+            return self::refused(PaymentCreationFailed::BELOW_MINIMUM, Text::belowMinimum($amount, $currency, true, null), self::PAYER_ACTION_TONE);
         }
 
         $selected = null;
@@ -203,7 +210,7 @@ final class CheckoutFlow
             $this->gateway->logger()->log('info', 'Checkout: the invoice total is below the minimum payment; no payment was requested', ['invoiceId' => $invoiceId, 'payCurrency' => $selected ?? 'any']);
             $alternatives = \count($coins) > 1;
 
-            return new CheckoutView(CheckoutView::REFUSED, $alternatives ? $coins : [], $selected, Text::belowMinimum($local->amount, $local->currency, true, $selected), 'warning', null, false, PaymentCreationFailed::BELOW_MINIMUM, null, null, $minimums, null, $blocked);
+            return new CheckoutView(CheckoutView::REFUSED, $alternatives ? $coins : [], $selected, Text::belowMinimum($local->amount, $local->currency, true, $selected), self::PAYER_ACTION_TONE, null, false, PaymentCreationFailed::BELOW_MINIMUM, null, null, $minimums, null, $blocked);
         }
 
 
@@ -420,7 +427,7 @@ final class CheckoutFlow
             || $this->alerts()->displayCurrencyRefusing($currency, self::CURRENCY_REFUSAL_SECONDS) !== null;
 
         return $unsupported
-            ? self::refused(PaymentCreationFailed::UNSUPPORTED_CURRENCY, Text::unsupportedCurrency($currency))
+            ? self::refused(PaymentCreationFailed::UNSUPPORTED_CURRENCY, Text::unsupportedCurrency($currency), self::PAYER_ACTION_TONE)
             : null;
     }
 
@@ -434,7 +441,7 @@ final class CheckoutFlow
         $this->alerts()->recordCreationFailure($e, $invoice->id, $invoice->currency);
         $reason = self::isDisplayCurrencyRefusal($e) ? PaymentCreationFailed::UNSUPPORTED_CURRENCY : $e->reason;
         if ($reason === PaymentCreationFailed::UNSUPPORTED_CURRENCY) {
-            return self::refused($reason, Text::unsupportedCurrency($invoice->currency));
+            return self::refused($reason, Text::unsupportedCurrency($invoice->currency), self::PAYER_ACTION_TONE);
         }
         if (\in_array($reason, self::STORE_LEVEL, true)) {
             return self::refused($reason, Text::forCreationFailure(new PaymentCreationFailed($reason, 'refused'), $selected));
@@ -464,7 +471,7 @@ final class CheckoutFlow
         $alternatives = \count($coins) > 1 && \count($blocked) < \count($coins);
         $message = Text::forCreationFailure(new PaymentCreationFailed($reason, 'refused', null, null, $e->minimumCertain), $selected, $amount, $currency);
 
-        return new CheckoutView(CheckoutView::REFUSED, $alternatives ? $coins : [], $selected, $message, $reason === PaymentCreationFailed::BELOW_MINIMUM ? 'warning' : 'danger', null, false, $reason, null, null, $minimums, null, $blocked);
+        return new CheckoutView(CheckoutView::REFUSED, $alternatives ? $coins : [], $selected, $message, $reason === PaymentCreationFailed::BELOW_MINIMUM ? self::PAYER_ACTION_TONE : 'danger', null, false, $reason, null, null, $minimums, null, $blocked);
     }
 
     /**

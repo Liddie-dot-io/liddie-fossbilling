@@ -197,12 +197,12 @@ final class Text
             'The payment could not be started right now. Please try again in a few minutes.' => self::t('The payment could not be started right now. Please try again in a few minutes.'),
             'The payment could not be started. Please try again or choose another payment method.' => self::t('The payment could not be started. Please try again or choose another payment method.'),
             // Below the minimum: a coin chosen, or none (the payer picks on Liddie).
-            'This amount is below the minimum for the selected payment method. Choose another payment method.' => self::t('This amount is below the minimum for the selected payment method. Choose another payment method.'),
-            'This amount is below the minimum to pay with crypto. Choose another payment method.' => self::t('This amount is below the minimum to pay with crypto. Choose another payment method.'),
-            'This amount is below the minimum for the selected payment method (minimum %1$s %2$s). Choose another payment method.' => self::t('This amount is below the minimum for the selected payment method (minimum %1$s %2$s). Choose another payment method.'),
-            'This amount is below the minimum to pay with crypto (minimum %1$s %2$s). Choose another payment method.' => self::t('This amount is below the minimum to pay with crypto (minimum %1$s %2$s). Choose another payment method.'),
-            'This amount may be below the minimum for the selected payment method. Choose another payment method.' => self::t('This amount may be below the minimum for the selected payment method. Choose another payment method.'),
-            'This amount may be below the minimum to pay with crypto. Choose another payment method.' => self::t('This amount may be below the minimum to pay with crypto. Choose another payment method.'),
+            'This amount is below the minimum for the selected payment method. Please choose another payment method.' => self::t('This amount is below the minimum for the selected payment method. Please choose another payment method.'),
+            'This amount is below the minimum to pay with crypto. Please choose another payment method.' => self::t('This amount is below the minimum to pay with crypto. Please choose another payment method.'),
+            'This amount is below the minimum for the selected payment method (minimum %1$s %2$s). Please choose another payment method.' => self::t('This amount is below the minimum for the selected payment method (minimum %1$s %2$s). Please choose another payment method.'),
+            'This amount is below the minimum to pay with crypto (minimum %1$s %2$s). Please choose another payment method.' => self::t('This amount is below the minimum to pay with crypto (minimum %1$s %2$s). Please choose another payment method.'),
+            'This amount may be below the minimum for the selected payment method. Please choose another payment method.' => self::t('This amount may be below the minimum for the selected payment method. Please choose another payment method.'),
+            'This amount may be below the minimum to pay with crypto. Please choose another payment method.' => self::t('This amount may be below the minimum to pay with crypto. Please choose another payment method.'),
             // Payment states.
             'Thank you. Your payment was received and your invoice is paid.' => self::t('Thank you. Your payment was received and your invoice is paid.'),
             'Your payment is being confirmed on the network. This page will update when it is complete.' => self::t('Your payment is being confirmed on the network. This page will update when it is complete.'),

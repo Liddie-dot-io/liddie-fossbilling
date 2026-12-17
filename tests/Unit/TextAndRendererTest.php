@@ -52,12 +52,12 @@ final class TextAndRendererTest extends TestCase
 
     public function testBelowMinimumQuotesTheFigureInTheInvoiceCurrencyOnly(): void
     {
-        self::assertSame('This amount is below the minimum for the selected payment method (minimum 4.60 EUR). Choose another payment method.', Text::belowMinimum('4.6', 'EUR', true, 'LTC'));
-        self::assertSame('This amount is below the minimum for the selected payment method (minimum 23.00 EUR). Choose another payment method.', Text::belowMinimum('22.991', 'EUR', true, 'LTC'), 'A minimum is never shown lower than it is');
-        self::assertSame('This amount is below the minimum for the selected payment method. Choose another payment method.', Text::belowMinimum(null, 'EUR', true, 'LTC'));
-        self::assertSame('This amount is below the minimum for the selected payment method. Choose another payment method.', Text::belowMinimum('-1', 'EUR', true, 'LTC'));
-        self::assertSame('This amount is below the minimum for the selected payment method. Choose another payment method.', Text::belowMinimum('5', '<b>', true, 'LTC'));
-        self::assertSame('This amount may be below the minimum for the selected payment method. Choose another payment method.', Text::belowMinimum('4.6', 'EUR', false, 'LTC'), 'An uncertain refusal never quotes a figure');
+        self::assertSame('This amount is below the minimum for the selected payment method (minimum 4.60 EUR). Please choose another payment method.', Text::belowMinimum('4.6', 'EUR', true, 'LTC'));
+        self::assertSame('This amount is below the minimum for the selected payment method (minimum 23.00 EUR). Please choose another payment method.', Text::belowMinimum('22.991', 'EUR', true, 'LTC'), 'A minimum is never shown lower than it is');
+        self::assertSame('This amount is below the minimum for the selected payment method. Please choose another payment method.', Text::belowMinimum(null, 'EUR', true, 'LTC'));
+        self::assertSame('This amount is below the minimum for the selected payment method. Please choose another payment method.', Text::belowMinimum('-1', 'EUR', true, 'LTC'));
+        self::assertSame('This amount is below the minimum for the selected payment method. Please choose another payment method.', Text::belowMinimum('5', '<b>', true, 'LTC'));
+        self::assertSame('This amount may be below the minimum for the selected payment method. Please choose another payment method.', Text::belowMinimum('4.6', 'EUR', false, 'LTC'), 'An uncertain refusal never quotes a figure');
         self::assertSame('Minimum 23.00 EUR', Text::minimumLine('23', 'EUR'));
         self::assertNull(Text::minimumLine('0', 'EUR'));
     }
@@ -65,11 +65,11 @@ final class TextAndRendererTest extends TestCase
     /** No coin chosen (the payer picks on Liddie, or every offered coin is below): never "the selected payment method". */
     public function testBelowMinimumWithoutACoinSaysToPayWithCrypto(): void
     {
-        self::assertSame('This amount is below the minimum to pay with crypto. Choose another payment method.', Text::belowMinimum(null, null));
-        self::assertSame('This amount is below the minimum to pay with crypto (minimum 4.60 EUR). Choose another payment method.', Text::belowMinimum('4.6', 'EUR'));
-        self::assertSame('This amount may be below the minimum to pay with crypto. Choose another payment method.', Text::belowMinimum('4.6', 'EUR', false));
-        self::assertSame('This amount is below the minimum to pay with crypto. Choose another payment method.', Text::forCreationFailure(new PaymentCreationFailed(PaymentCreationFailed::BELOW_MINIMUM, 'x')));
-        self::assertSame('This amount is below the minimum for the selected payment method. Choose another payment method.', Text::forCreationFailure(new PaymentCreationFailed(PaymentCreationFailed::BELOW_MINIMUM, 'x'), 'LTC'));
+        self::assertSame('This amount is below the minimum to pay with crypto. Please choose another payment method.', Text::belowMinimum(null, null));
+        self::assertSame('This amount is below the minimum to pay with crypto (minimum 4.60 EUR). Please choose another payment method.', Text::belowMinimum('4.6', 'EUR'));
+        self::assertSame('This amount may be below the minimum to pay with crypto. Please choose another payment method.', Text::belowMinimum('4.6', 'EUR', false));
+        self::assertSame('This amount is below the minimum to pay with crypto. Please choose another payment method.', Text::forCreationFailure(new PaymentCreationFailed(PaymentCreationFailed::BELOW_MINIMUM, 'x')));
+        self::assertSame('This amount is below the minimum for the selected payment method. Please choose another payment method.', Text::forCreationFailure(new PaymentCreationFailed(PaymentCreationFailed::BELOW_MINIMUM, 'x'), 'LTC'));
     }
 
     public function testRefusalsUseTheCoreInvoiceSentences(): void
@@ -288,6 +288,14 @@ final class TextAndRendererTest extends TestCase
         $html = $renderer->render(new CheckoutView(CheckoutView::CHOOSE, ['LTC', 'DOGE'], null, 'The payment was cancelled. You can pay the invoice again.', 'warning'));
 
         self::assertMatchesRegularExpression('/class="alert alert-warning liddie-message" role="status">The payment was cancelled\. You can pay the invoice again\.<\/div>.*<form method="get"/s', $html);
+    }
+
+    /** At 390px the client theme's floating "Top" button covered the network-fee sentence at the end of the card. */
+    public function testTheCardLeavesRoomForTheThemesTopButtonOnPhones(): void
+    {
+        $html = (new CheckoutRenderer('https://b.example/a/', 'https://b.example/p', '3.00', 'USD', false))->render(new CheckoutView(CheckoutView::CHOOSE, ['LTC']));
+
+        self::assertStringContainsString('@media (max-width:575.98px){.liddie-checkout{padding-bottom:4.5rem}}', $html);
     }
 
     /** FB-V3: at 390px the header buttons of the admin page overflowed (flex-nowrap) and the page scrolled sideways. */

@@ -60,10 +60,11 @@ final class Terms
     public const INVOICE = 'invoice';
 
     /**
-     * The crypto asset the payer sends ("BTC (Bitcoin)", "USDT (Tron)"). Always "coin", never
-     * "currency" (which is the fiat currency of the order or invoice) or "cryptocurrency".
+     * The crypto asset the payer sends ("BTC (Bitcoin)", "USDT (Tron)"): the label of its
+     * field or row (admin order panel, payer figures, settings). Always "Coin", never
+     * "Currency" (which is the fiat currency of the order or invoice) or "Cryptocurrency".
      */
-    public const COIN = 'coin';
+    public const COIN = 'Coin';
 
     /** Label of the coin selector at checkout. */
     public const CHOOSE_COIN = 'Choose a coin';
@@ -93,6 +94,11 @@ final class Terms
      */
     public const RECEIVED = 'Received';
     public const REMAINING = 'Remaining';
+    /**
+     * The amount the payment asked for, the first row above Received and Remaining in the
+     * admin order panel (crypto amount and coin). Never "Invoiced", "Amount" or "x of y".
+     */
+    public const REQUESTED = 'Requested';
 
     /** A coin that cannot be chosen right now (not enabled, no wallet, or no minimum known and refused). */
     public const COIN_UNAVAILABLE = 'Unavailable';
@@ -111,12 +117,39 @@ final class Terms
      * return page heading and the admin label. Payers never read "Unknown".
      */
     public const STATUS_PAYMENT_NOT_FOUND = 'Payment not found';
+    /**
+     * The heading of an order whose payment Liddie refused because the total is below the
+     * minimum (no payment exists, so it has no CustomerStatus): the return page shows it above
+     * the below-minimum sentence (CustomerMessages::belowMinimum()), never "Awaiting payment".
+     */
+    public const STATUS_BELOW_MINIMUM = 'Amount below the minimum';
 
     /**
      * @deprecated Use STATUS_PAYMENT_NOT_FOUND: statusLabel() no longer returns this word.
      *     Kept only so an adapter not yet adapted still compiles; it will be removed.
      */
     public const STATUS_UNKNOWN = 'Unknown';
+
+    /**
+     * Names of the order statuses a platform creates for Liddie orders (PrestaShop creates
+     * its own; the others map onto the platform's statuses). Built from the status words, so
+     * the back office and the payer read the same word: "Liddie: " names whose status it is
+     * among the platform's other ones. One status covers expired and cancelled payments.
+     */
+    public const ORDER_STATE_AWAITING_PAYMENT = self::PAYMENT_METHOD_NAME . ': ' . self::STATUS_AWAITING_PAYMENT;
+    public const ORDER_STATE_UNDERPAID = self::PAYMENT_METHOD_NAME . ': ' . self::STATUS_UNDERPAID;
+    public const ORDER_STATE_UNDER_REVIEW = self::PAYMENT_METHOD_NAME . ': ' . self::STATUS_UNDER_REVIEW;
+    public const ORDER_STATE_EXPIRED_OR_CANCELLED = self::PAYMENT_METHOD_NAME . ': ' . self::STATUS_EXPIRED . ' or cancelled';
+
+    /**
+     * The payment lifetime setting, in minutes in every plugin (Settings\PaymentLifetime holds
+     * the bounds and converts to the API's seconds): label, empty-field placeholder, help
+     * text and the error under the field.
+     */
+    public const PAYMENT_LIFETIME_LABEL = 'Payment lifetime (minutes)';
+    public const PAYMENT_LIFETIME_DEFAULT = 'Liddie default';
+    public const PAYMENT_LIFETIME_HELP = 'How long the payer has to send the payment, from 1 to 2880 minutes. Leave empty for the Liddie default.';
+    public const PAYMENT_LIFETIME_ERROR = 'The payment lifetime must be between 1 and 2880 minutes, or empty for the Liddie default.';
 
     /** Merchant order notes, written by the core when it applies a settlement. %1$s is always the Liddie payment id. */
     public const NOTE_PAID = 'Liddie payment %1$s settled in full (%2$s %3$s received). The order is marked as paid.';
@@ -272,6 +305,38 @@ final class Terms
     }
 
     /**
+     * Every status heading a payer or merchant can read, by concept: the CustomerStatus words
+     * and STATUS_BELOW_MINIMUM. One word per concept: no two are equal.
+     *
+     * @return array<string, string>
+     */
+    public static function statusHeadings(): array
+    {
+        $headings = [];
+        foreach (CustomerStatus::cases() as $status) {
+            $headings[$status->name] = self::statusLabel($status);
+        }
+        $headings['BelowMinimum'] = self::STATUS_BELOW_MINIMUM;
+
+        return $headings;
+    }
+
+    /**
+     * The order status names a platform creates, by the core OrderState family they stand for.
+     *
+     * @return array{awaitingPayment: string, underpaid: string, underReview: string, expiredOrCancelled: string}
+     */
+    public static function orderStateNames(): array
+    {
+        return [
+            'awaitingPayment' => self::ORDER_STATE_AWAITING_PAYMENT,
+            'underpaid' => self::ORDER_STATE_UNDERPAID,
+            'underReview' => self::ORDER_STATE_UNDER_REVIEW,
+            'expiredOrCancelled' => self::ORDER_STATE_EXPIRED_OR_CANCELLED,
+        ];
+    }
+
+    /**
      * The shopper sentences, by concept. Each value IS the CustomerMessages constant (one
      * definition); this map only names the concept so adapters and tests can walk it.
      *
@@ -320,6 +385,8 @@ final class Terms
             'expiredInvoice' => CustomerMessages::STATUS_EXPIRED_INVOICE,
             'cancelled' => CustomerMessages::STATUS_CANCELLED,
             'cancelledInvoice' => CustomerMessages::STATUS_CANCELLED_INVOICE,
+            'expiredOrderClosed' => CustomerMessages::STATUS_EXPIRED_ORDER_CLOSED,
+            'cancelledOrderClosed' => CustomerMessages::STATUS_CANCELLED_ORDER_CLOSED,
             'unknown' => CustomerMessages::STATUS_UNKNOWN,
             'unknownInvoice' => CustomerMessages::STATUS_UNKNOWN_INVOICE,
             'temporary' => CustomerMessages::TEMPORARY,

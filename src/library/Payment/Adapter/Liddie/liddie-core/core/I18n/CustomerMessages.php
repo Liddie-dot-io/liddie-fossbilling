@@ -48,29 +48,29 @@ final class CustomerMessages
      * minimum of all coins applies). The order variants also suggest adding items; an invoice
      * cannot grow. belowMinimum() picks the right one.
      */
-    public const BELOW_MINIMUM = 'This amount is below the minimum for the selected payment method. Choose another payment method or add items to your order.';
-    public const BELOW_MINIMUM_ANY_COIN = 'This amount is below the minimum to pay with crypto. Choose another payment method or add items to your order.';
-    public const BELOW_MINIMUM_INVOICE = 'This amount is below the minimum for the selected payment method. Choose another payment method.';
-    public const BELOW_MINIMUM_ANY_COIN_INVOICE = 'This amount is below the minimum to pay with crypto. Choose another payment method.';
+    public const BELOW_MINIMUM = 'This amount is below the minimum for the selected payment method. Please choose another payment method or add items to your order.';
+    public const BELOW_MINIMUM_ANY_COIN = 'This amount is below the minimum to pay with crypto. Please choose another payment method or add items to your order.';
+    public const BELOW_MINIMUM_INVOICE = 'This amount is below the minimum for the selected payment method. Please choose another payment method.';
+    public const BELOW_MINIMUM_ANY_COIN_INVOICE = 'This amount is below the minimum to pay with crypto. Please choose another payment method.';
     /**
      * %1$s is the minimum with the ISO 4217 decimals of its currency, rounded up
      * (Terms::minimumAmount(): "23.00" EUR, "2300" JPY, "5.000" KWD), %2$s its ISO currency (the
      * order currency when Liddie stated it, see PaymentCreationFailed::minimumFigure()).
      * Preferred over the USD-only text. Every _WITH_FIGURE variant has the same placeholders.
      */
-    public const BELOW_MINIMUM_WITH_FIGURE = 'This amount is below the minimum for the selected payment method (minimum %1$s %2$s). Choose another payment method or add items to your order.';
-    public const BELOW_MINIMUM_ANY_COIN_WITH_FIGURE = 'This amount is below the minimum to pay with crypto (minimum %1$s %2$s). Choose another payment method or add items to your order.';
-    public const BELOW_MINIMUM_WITH_FIGURE_INVOICE = 'This amount is below the minimum for the selected payment method (minimum %1$s %2$s). Choose another payment method.';
-    public const BELOW_MINIMUM_ANY_COIN_WITH_FIGURE_INVOICE = 'This amount is below the minimum to pay with crypto (minimum %1$s %2$s). Choose another payment method.';
+    public const BELOW_MINIMUM_WITH_FIGURE = 'This amount is below the minimum for the selected payment method (minimum %1$s %2$s). Please choose another payment method or add items to your order.';
+    public const BELOW_MINIMUM_ANY_COIN_WITH_FIGURE = 'This amount is below the minimum to pay with crypto (minimum %1$s %2$s). Please choose another payment method or add items to your order.';
+    public const BELOW_MINIMUM_WITH_FIGURE_INVOICE = 'This amount is below the minimum for the selected payment method (minimum %1$s %2$s). Please choose another payment method.';
+    public const BELOW_MINIMUM_ANY_COIN_WITH_FIGURE_INVOICE = 'This amount is below the minimum to pay with crypto (minimum %1$s %2$s). Please choose another payment method.';
     /** %s is the minimum in USD, formatted by the adapter. Kept for adapters not yet on BELOW_MINIMUM_WITH_FIGURE. */
-    public const BELOW_MINIMUM_WITH_AMOUNT = 'This amount is below the minimum for the selected payment method (%s USD). Choose another payment method or add items to your order.';
+    public const BELOW_MINIMUM_WITH_AMOUNT = 'This amount is below the minimum for the selected payment method (%s USD). Please choose another payment method or add items to your order.';
     /** A code-less refusal that only probably means the minimum (EUR total inside the rate band). */
-    public const POSSIBLY_BELOW_MINIMUM = 'This amount may be below the minimum for the selected payment method. Choose another payment method or add items to your order.';
-    public const POSSIBLY_BELOW_MINIMUM_ANY_COIN = 'This amount may be below the minimum to pay with crypto. Choose another payment method or add items to your order.';
-    public const POSSIBLY_BELOW_MINIMUM_INVOICE = 'This amount may be below the minimum for the selected payment method. Choose another payment method.';
-    public const POSSIBLY_BELOW_MINIMUM_ANY_COIN_INVOICE = 'This amount may be below the minimum to pay with crypto. Choose another payment method.';
+    public const POSSIBLY_BELOW_MINIMUM = 'This amount may be below the minimum for the selected payment method. Please choose another payment method or add items to your order.';
+    public const POSSIBLY_BELOW_MINIMUM_ANY_COIN = 'This amount may be below the minimum to pay with crypto. Please choose another payment method or add items to your order.';
+    public const POSSIBLY_BELOW_MINIMUM_INVOICE = 'This amount may be below the minimum for the selected payment method. Please choose another payment method.';
+    public const POSSIBLY_BELOW_MINIMUM_ANY_COIN_INVOICE = 'This amount may be below the minimum to pay with crypto. Please choose another payment method.';
     /** %s is the minimum in USD, formatted by the adapter. */
-    public const POSSIBLY_BELOW_MINIMUM_WITH_AMOUNT = 'This amount may be below the minimum for the selected payment method (%s USD). Choose another payment method or add items to your order.';
+    public const POSSIBLY_BELOW_MINIMUM_WITH_AMOUNT = 'This amount may be below the minimum for the selected payment method (%s USD). Please choose another payment method or add items to your order.';
 
     public const ORDER_CHANGED = 'Your order changed after the payment started. Please contact the store.';
     public const INVOICE_CHANGED = 'This invoice changed after the payment started. Please contact support.';
@@ -98,6 +98,14 @@ final class CustomerMessages
     public const STATUS_EXPIRED_INVOICE = 'The payment expired before it was completed. You can pay the invoice again.';
     public const STATUS_CANCELLED = 'The payment was cancelled. You can pay the order again.';
     public const STATUS_CANCELLED_INVOICE = 'The payment was cancelled. You can pay the invoice again.';
+    /**
+     * Expired or cancelled, on a platform that closes the order when its payment ends with
+     * nothing received (Port\ClosesUnpaidOrders, for example OpenCart): the order cannot be
+     * paid again, only placed again from the cart. Order context only (an invoice is never
+     * closed this way).
+     */
+    public const STATUS_EXPIRED_ORDER_CLOSED = 'The payment expired before it was completed, so the order was closed. To buy these items, place a new order from your cart.';
+    public const STATUS_CANCELLED_ORDER_CLOSED = 'The payment was cancelled, so the order was closed. To buy these items, place a new order from your cart.';
     public const STATUS_UNKNOWN = 'We could not find a payment for this order.';
     public const STATUS_UNKNOWN_INVOICE = 'We could not find a payment for this invoice.';
 
@@ -184,10 +192,21 @@ final class CustomerMessages
      * @param bool $onPaymentPage True when the page that shows it already offers the Liddie
      *     checkout page (an invoice page with its pay button): the open states then never say
      *     "return to the payment page".
+     * @param bool $orderClosed True when the platform closed the order because this payment
+     *     ended unpaid (Port\ClosesUnpaidOrders): Expired and Cancelled then say the order was
+     *     closed and must be placed again. Ignored in the invoice context.
      */
-    public static function forStatus(CustomerStatus $status, PayerContext $context = PayerContext::Order, bool $onPaymentPage = false): string
+    public static function forStatus(CustomerStatus $status, PayerContext $context = PayerContext::Order, bool $onPaymentPage = false, bool $orderClosed = false): string
     {
         $invoice = $context === PayerContext::Invoice;
+        if ($orderClosed && !$invoice) {
+            if ($status === CustomerStatus::Expired) {
+                return self::STATUS_EXPIRED_ORDER_CLOSED;
+            }
+            if ($status === CustomerStatus::Cancelled) {
+                return self::STATUS_CANCELLED_ORDER_CLOSED;
+            }
+        }
 
         return match ($status) {
             CustomerStatus::Paid => $invoice ? self::STATUS_PAID_INVOICE : self::STATUS_PAID,

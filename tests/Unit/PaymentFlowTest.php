@@ -272,7 +272,7 @@ final class PaymentFlowTest extends TestCase
         self::assertSame(CheckoutView::REFUSED, $view->kind);
         self::assertSame(PaymentCreationFailed::BELOW_MINIMUM, $view->reason);
         self::assertSame('warning', $view->tone);
-        self::assertSame('This amount is below the minimum for the selected payment method (minimum 25.00 USD). Choose another payment method.', $view->message, 'A USD invoice is compared exactly with the USD list');
+        self::assertSame('This amount is below the minimum for the selected payment method (minimum 25.00 USD). Please choose another payment method.', $view->message, 'A USD invoice is compared exactly with the USD list');
         self::assertSame(['USDT_TRC20', 'LTC'], $view->coins, 'The payer can pick another coin');
         self::assertSame(['USDT_TRC20'], $view->blocked);
         self::assertSame([], $this->h->transport->requests, 'No payment request for a total that is certainly too small');
@@ -310,7 +310,7 @@ final class PaymentFlowTest extends TestCase
         $view = (new CheckoutFlow($gateway))->view(8, 'BTC', $this->urls);
 
         self::assertSame(CheckoutView::REFUSED, $view->kind);
-        self::assertSame('This amount is below the minimum for the selected payment method (minimum 23.00 EUR). Choose another payment method.', $view->message);
+        self::assertSame('This amount is below the minimum for the selected payment method (minimum 23.00 EUR). Please choose another payment method.', $view->message);
         self::assertSame(['BTC', 'USDT_TRC20'], $view->blocked, 'USDT on Tron is disabled too, from the learned rate');
         self::assertSame('23.00', $view->minimums['BTC']->amount);
         self::assertSame('23.00', $view->minimums['USDT_TRC20']->amount, '25 USD at the rate Liddie stated (0.92)');
@@ -336,7 +336,7 @@ final class PaymentFlowTest extends TestCase
 
         self::assertSame(CheckoutView::REFUSED, $view->kind);
         self::assertSame([], $view->coins, 'No coin on this page can be paid');
-        self::assertSame('This amount is below the minimum to pay with crypto. Choose another payment method.', $view->message, 'No coin is chosen; no EUR figure known yet, and never a USD one');
+        self::assertSame('This amount is below the minimum to pay with crypto. Please choose another payment method.', $view->message, 'No coin is chosen; no EUR figure known yet, and never a USD one');
         self::assertSame([], $this->h->transport->requests);
     }
 
@@ -355,7 +355,7 @@ final class PaymentFlowTest extends TestCase
 
         self::assertSame(CheckoutView::REFUSED, $view->kind);
         self::assertSame(PaymentCreationFailed::BELOW_MINIMUM, $view->reason);
-        self::assertSame('This amount is below the minimum for the selected payment method (minimum 4.60 EUR). Choose another payment method.', $view->message);
+        self::assertSame('This amount is below the minimum for the selected payment method (minimum 4.60 EUR). Please choose another payment method.', $view->message);
         self::assertSame(['LTC', 'DOGE'], $view->coins);
         self::assertSame(['LTC'], $view->blocked, 'An unreachable list never disables a coin on its own');
         self::assertSame('4.60', $view->minimums['LTC']->amount);
@@ -443,7 +443,7 @@ final class PaymentFlowTest extends TestCase
 
         self::assertSame(CheckoutView::REFUSED, $view->kind);
         self::assertSame(PaymentCreationFailed::BELOW_MINIMUM, $view->reason);
-        self::assertSame('This amount may be below the minimum for the selected payment method. Choose another payment method.', $view->message, 'No USD figure on a EUR invoice');
+        self::assertSame('This amount may be below the minimum for the selected payment method. Please choose another payment method.', $view->message, 'No USD figure on a EUR invoice');
         self::assertStringNotContainsString('Payment creation failed', (string) $view->message);
         self::assertSame([], $this->h->billing->applied);
     }
@@ -463,7 +463,7 @@ final class PaymentFlowTest extends TestCase
         $view = (new CheckoutFlow($this->h->gateway(['BTC', 'LTC'])))->view(8, 'BTC', $this->urls);
 
         self::assertSame(CheckoutView::REFUSED, $view->kind);
-        self::assertSame('This amount is below the minimum for the selected payment method. Choose another payment method.', $view->message, 'The GBP figure is never quoted');
+        self::assertSame('This amount is below the minimum for the selected payment method. Please choose another payment method.', $view->message, 'The GBP figure is never quoted');
         self::assertSame(['BTC'], $view->blocked);
 
         $before = \count($this->h->transport->requests);
@@ -534,6 +534,7 @@ final class PaymentFlowTest extends TestCase
         self::assertSame(CheckoutView::REFUSED, $view->kind);
         self::assertSame(PaymentCreationFailed::UNSUPPORTED_CURRENCY, $view->reason);
         self::assertSame('This payment method is not available for invoices in USD. Please choose another payment method.', $view->message);
+        self::assertSame('warning', $view->tone, 'The same warning alert as the below-minimum refusal');
         self::assertSame([], $view->coins, 'Every other coin would be refused the same way: no picker');
 
         // The next payer is told at once: no request is spent while the refusal is recent.
@@ -551,6 +552,7 @@ final class PaymentFlowTest extends TestCase
 
         self::assertSame(CheckoutView::REFUSED, $view->kind);
         self::assertSame('This payment method is not available for invoices in GBP. Please choose another payment method.', $view->message);
+        self::assertSame('warning', $view->tone, 'The same warning alert as the below-minimum refusal');
         self::assertSame([], $this->h->transport->requests);
     }
 

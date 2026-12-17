@@ -286,4 +286,27 @@ final class GlueTest extends TestCase
             'request' => $request,
         ]);
     }
+
+    /**
+     * FOSSBilling's "Leave blank to keep the saved credential." placeholder is cut mid-sentence
+     * in a phone-width key field; the same sentence is the help text under it, so on phones
+     * only the help text shows it, for the four Liddie key fields only.
+     */
+    public function testTheCutCredentialPlaceholderIsHiddenOnPhonesWhereTheHelpTextSaysIt(): void
+    {
+        $config = \Payment_Adapter_Liddie::getConfig();
+        $description = (string) $config['description'];
+
+        self::assertStringContainsString('<style>@media (max-width:575.98px){#el-api_key::placeholder,#el-webhook_secret::placeholder,#el-test_api_key::placeholder,#el-test_webhook_secret::placeholder{color:transparent}}</style>', $description);
+        self::assertStringNotContainsString('#el-expires_in_minutes', $description);
+    }
+
+    /** The lifetime is typed in minutes, with the core label, help and error (FB: was seconds). */
+    public function testTheLifetimeFieldIsInMinutesWithTheCoreTerms(): void
+    {
+        $form = \Payment_Adapter_Liddie::getConfig()['form'];
+
+        self::assertArrayNotHasKey('expires_in', $form, 'No seconds field next to the minutes one');
+        self::assertSame(['text', ['label' => \LiddieFOSSBilling\Vendor\Liddie\PluginCore\I18n\Terms::PAYMENT_LIFETIME_LABEL, 'description' => \LiddieFOSSBilling\Vendor\Liddie\PluginCore\I18n\Terms::PAYMENT_LIFETIME_HELP]], $form['expires_in_minutes']);
+    }
 }

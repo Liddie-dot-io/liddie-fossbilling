@@ -263,4 +263,50 @@ final class MaintenanceTest extends TestCase
         self::assertSame(0, \LiddieFOSSBilling\Admin\DefaultTitle::apply($this->h->db));
         self::assertSame('Liddie', $this->h->db->fetchRow('SELECT name FROM pay_gateway WHERE id = 1')['name'] ?? null);
     }
+    /**
+     * A lifetime saved in seconds (up to 0.2.1) moves once to the minutes field; an invalid
+     * value, another gateway, a config that is not JSON and an already moved config are left
+     * as they are, and every other key (the credentials) is kept byte for byte.
+     */
+    public function testALifetimeSavedInSecondsMovesToMinutesOnce(): void
+    {
+        $this->h->db->execute('CREATE TABLE pay_gateway (id INTEGER PRIMARY KEY, gateway TEXT, config TEXT)');
+        $rows = [
+            1 => ['Liddie', '{"test_api_key":"lid_test_x\\/y","expires_in":"3600","test_mode":"1"}'],
+            2 => ['Liddie', '{"expires_in":"90"}'],
+            3 => ['Liddie', '{"expires_in":"5"}'],
+            4 => ['Liddie', '{"expires_in":"3600","expires_in_minutes":"10"}'],
+            5 => ['Custom', '{"expires_in":"3600"}'],
+            6 => ['Liddie', '{not json'],
+            7 => ['Liddie', '{"expires_in":""}'],
+            8 => ['Liddie', '{"pay_currencies":["LTC"]}'],
+        ];
+        foreach ($rows as $id => [$gateway, $config]) {
+            $this->h->db->execute('INSERT INTO pay_gateway (id, gateway, config) VALUES (?, ?, ?)', [$id, $gateway, $config]);
+        }
+
+        self::assertSame(3, \LiddieFOSSBilling\Admin\LifetimeMinutes::apply($this->h->db));
+
+        $stored = [];
+        foreach ($this->h->db->fetchAll('SELECT id, config FROM pay_gateway ORDER BY id') as $row) {
+            $stored[\LiddieFOSSBilling\Db\Row::int($row['id'] ?? null)] = \is_string($row['config'] ?? null) ? $row['config'] : '';
+        }
+        self::assertSame(['test_api_key' => 'lid_test_x/y', 'test_mode' => '1', 'expires_in_minutes' => '60'], json_decode($stored[1], true));
+        self::assertSame(['expires_in_minutes' => '2'], json_decode($stored[2], true), 'Rounded half up, as the gateway read it before');
+        self::assertSame($rows[3][1], $stored[3], 'An invalid value stays and keeps being reported');
+        self::assertSame($rows[4][1], $stored[4], 'A config with the minutes field is never touched');
+        self::assertSame($rows[5][1], $stored[5], 'Another gateway is never touched');
+        self::assertSame($rows[6][1], $stored[6]);
+        self::assertSame(['expires_in_minutes' => ''], json_decode($stored[7], true));
+        self::assertSame($rows[8][1], $stored[8]);
+
+        self::assertSame(0, \LiddieFOSSBilling\Admin\LifetimeMinutes::apply($this->h->db), 'Moved once');
+        $moved = \LiddieFOSSBilling\Config\GatewayConfig::fromArray((array) json_decode($stored[1], true));
+        self::assertSame(3600, $moved->expiresInSeconds, 'The same lifetime before and after the move');
+    }
+
+    public function testTheLifetimeMoveNeverThrowsWithoutTheGatewayTable(): void
+    {
+        self::assertSame(0, \LiddieFOSSBilling\Admin\LifetimeMinutes::apply($this->h->db));
+    }
 }

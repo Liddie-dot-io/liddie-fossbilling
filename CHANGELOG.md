@@ -8,6 +8,22 @@ All notable changes to Liddie for FOSSBilling are documented here. The format fo
 
 ### Changed
 
+- Bundles Liddie plugin core 1d5d13f. Every below-minimum sentence closes with "Please
+  choose another payment method." like the currency and amount refusals.
+- The payment lifetime is set in minutes (1 to 2880, empty for the Liddie default), with
+  the core label "Payment lifetime (minutes)", help and error (`Terms::PAYMENT_LIFETIME_*`),
+  as in every other Liddie plugin. A lifetime saved in seconds is moved once to the minutes
+  field (`Admin\LifetimeMinutes`, rounded to the nearest minute, half up) when the module
+  page opens, on activation and on the cron; until then the gateway reads it with the same
+  rounding. An invalid value is left in place and reported, never moved.
+- The two refusals the payer resolves by choosing another payment method, below the minimum
+  and a currency Liddie does not take, use the same warning alert (the currency refusal was
+  red).
+- On a phone-width screen the payment card leaves room at its end, so the client theme's
+  floating "Top" button no longer covers the network-fee sentence under the coins.
+- On a phone-width screen the four key fields of the gateway settings no longer show
+  FOSSBilling's cut placeholder "Leave blank to keep the saved credential."; the same
+  sentence stays as the help text under each saved field.
 - Bundles Liddie plugin core a8d8601. A partially paid payment shows its figures as a small
   "Received" / "Remaining" list under the notice (core `Terms::RECEIVED` /
   `Terms::REMAINING`), like the other Liddie plugins, instead of "Received: ... Remaining:
@@ -41,6 +57,8 @@ All notable changes to Liddie for FOSSBilling are documented here. The format fo
 
 ### Fixed
 
+- An invalid lifetime in the stored gateway config no longer stops the gateway with a type
+  error: it is listed as a settings problem and payments use the Liddie default.
 - A partial payment shown on the payment page (above **Continue to payment**) no longer says
   "Return to the payment page to send the remaining amount": it says "Send the remaining
   amount from the Liddie checkout page." (core `forStatus(..., onPaymentPage: true)`).

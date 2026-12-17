@@ -37,7 +37,7 @@ final class Fixtures
             'api_key' => '',
             'webhook_secret' => '',
             'pay_currencies' => $coins,
-            'expires_in' => '',
+            'expires_in_minutes' => '',
             'test_mode' => true,
             'gateway_id' => self::GATEWAY,
         ], $override);

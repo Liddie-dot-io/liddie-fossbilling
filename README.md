@@ -71,7 +71,8 @@ from the first cron run or Liddie page visit on 0.2.0.
      (sandbox fields while **Enable Test Mode** is on, live fields when it is off);
    - choose the **Coins offered at checkout** (none lets the payer choose on the
      Liddie checkout page); every coin has a minimum payment amount;
-   - optionally set the payment lifetime;
+   - optionally set the **Payment lifetime (minutes)**, 1 to 2880 (empty for the Liddie
+     default; a lifetime saved in seconds by an earlier release is moved to minutes);
    - keep the **Title** the payer sees: the module sets it to "Pay with crypto" (the one
      title of every Liddie plugin) the first time it sees the gateway still named
      "Liddie"; the payment page names Liddie and shows the coin logos;

@@ -127,10 +127,12 @@ class Payment_Adapter_Liddie implements FOSSBilling\InjectionAwareInterface
                         'multiOptions' => CoinCatalogue::options(),
                     ],
                 ],
-                GatewayConfig::FIELD_EXPIRES_IN => [
+                GatewayConfig::FIELD_EXPIRES_IN_MINUTES => [
                     'text', [
-                        'label' => __trans('Payment lifetime in seconds (optional)'),
-                        'description' => __trans('Between 60 and 172800. Leave empty for the Liddie default.'),
+                        // Literal msgids for the extractor; GlueTest asserts they equal core
+                        // Terms::PAYMENT_LIFETIME_LABEL and PAYMENT_LIFETIME_HELP.
+                        'label' => __trans('Payment lifetime (minutes)'),
+                        'description' => __trans('How long the payer has to send the payment, from 1 to 2880 minutes. Leave empty for the Liddie default.'),
                     ],
                 ],
             ],
@@ -309,6 +311,20 @@ class Payment_Adapter_Liddie implements FOSSBilling\InjectionAwareInterface
         $intro = htmlspecialchars(__trans('Accept crypto payments with Liddie. The payer picks a coin, pays on the secure Liddie checkout page, and the invoice is marked as paid once the payment is read back from Liddie and verified.'), ENT_QUOTES, 'UTF-8');
         $setup = htmlspecialchars(__trans('In the Liddie dashboard, create a webhook that points to the IPN Callback URL shown on this page, then paste the API key and the webhook signing secret below. Use the Liddie page under Extensions to test the connection.'), ENT_QUOTES, 'UTF-8');
 
-        return '<p>' . $intro . '</p><p class="mb-0">' . $setup . '</p>';
+        return '<p>' . $intro . '</p><p class="mb-0">' . $setup . '</p>' . self::narrowFormStyle();
+    }
+
+    /**
+     * FOSSBilling puts "Leave blank to keep the saved credential." both in a saved key's
+     * placeholder and in the help text under the field. A phone-width field cuts the
+     * placeholder mid-sentence, so below the small breakpoint only the help text says it.
+     * Scoped to the four Liddie key fields of this settings page (the description is shown
+     * only here).
+     */
+    private static function narrowFormStyle(): string
+    {
+        $selectors = array_map(static fn (string $field): string => '#el-' . $field . '::placeholder', GatewayConfig::SECRET_FIELDS);
+
+        return '<style>@media (max-width:575.98px){' . implode(',', $selectors) . '{color:transparent}}</style>';
     }
 }

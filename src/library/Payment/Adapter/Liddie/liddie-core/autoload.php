@@ -64,6 +64,7 @@ spl_autoload_register(static function (string $class): void {
         'LiddieFOSSBilling\\Vendor\\Liddie\\PluginCore\\Service\\SettlementApplier' => '/core/Service/SettlementApplier.php',
         'LiddieFOSSBilling\\Vendor\\Liddie\\PluginCore\\Service\\WebhookHandler' => '/core/Service/WebhookHandler.php',
         'LiddieFOSSBilling\\Vendor\\Liddie\\PluginCore\\Service\\WebhookResponse' => '/core/Service/WebhookResponse.php',
+        'LiddieFOSSBilling\\Vendor\\Liddie\\PluginCore\\Settings\\PaymentLifetime' => '/core/Settings/PaymentLifetime.php',
         'LiddieFOSSBilling\\Vendor\\Liddie\\PluginCore\\Settings\\SecretMask' => '/core/Settings/SecretMask.php',
         'LiddieFOSSBilling\\Vendor\\Liddie\\PluginCore\\Settings\\SettingsValidator' => '/core/Settings/SettingsValidator.php',
         'LiddieFOSSBilling\\Vendor\\Liddie\\PluginCore\\Settings\\ValidationResult' => '/core/Settings/ValidationResult.php',

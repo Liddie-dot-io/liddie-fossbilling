@@ -9,6 +9,7 @@ use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Api\ApiFailure;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Domain\Environment;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Domain\Settings;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Domain\StoreId;
+use LiddieFOSSBilling\Vendor\Liddie\PluginCore\I18n\Terms;
 
 /**
  * Validates the admin form. Unknown fields are ignored; every value is checked for type
@@ -23,6 +24,12 @@ final class SettingsValidator
     public const FIELD_WEBHOOK_SECRET = 'webhook_secret';
     public const FIELD_PAY_CURRENCY = 'pay_currency';
     public const FIELD_EXPIRES_IN = 'expires_in';
+    /**
+     * The payment lifetime as the merchant types it, in whole minutes (PaymentLifetime). When
+     * the input has this key it wins over FIELD_EXPIRES_IN (seconds, kept for adapters that
+     * convert themselves).
+     */
+    public const FIELD_EXPIRES_IN_MINUTES = 'expires_in_minutes';
 
     /**
      * @param array<array-key, mixed> $input Submitted form values (already CSRF- and permission-checked by the adapter).
@@ -67,6 +74,15 @@ final class SettingsValidator
 
         $expiresRaw = trim(self::string($input, self::FIELD_EXPIRES_IN) ?? '');
         $expiresIn = null;
+        if (\array_key_exists(self::FIELD_EXPIRES_IN_MINUTES, $input)) {
+            $seconds = PaymentLifetime::formToSeconds($input[self::FIELD_EXPIRES_IN_MINUTES]);
+            if ($seconds === null) {
+                $errors[self::FIELD_EXPIRES_IN_MINUTES] = Terms::PAYMENT_LIFETIME_ERROR;
+                $expiresRaw = '';
+            } else {
+                $expiresRaw = $seconds;
+            }
+        }
         if ($expiresRaw !== '') {
             if (preg_match('/^\d{1,6}$/D', $expiresRaw) !== 1 || (int) $expiresRaw < Settings::MIN_EXPIRES_IN || (int) $expiresRaw > Settings::MAX_EXPIRES_IN) {
                 $errors[self::FIELD_EXPIRES_IN] = 'The payment lifetime must be between 60 and 172800 seconds, or empty for the Liddie default.';

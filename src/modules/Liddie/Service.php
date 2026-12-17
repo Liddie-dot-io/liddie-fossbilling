@@ -13,6 +13,7 @@ namespace Box\Mod\Liddie;
 use FOSSBilling\InjectionAwareInterface;
 use LiddieFOSSBilling\Admin\Dashboard;
 use LiddieFOSSBilling\Admin\DefaultTitle;
+use LiddieFOSSBilling\Admin\LifetimeMinutes;
 use LiddieFOSSBilling\Admin\InstalledVersion;
 use LiddieFOSSBilling\Admin\Maintenance;
 use LiddieFOSSBilling\Admin\StoreAlerts;
@@ -61,6 +62,7 @@ class Service implements InjectionAwareInterface
     {
         Schema::ensure(FossFactory::database($this->requireDi()));
         DefaultTitle::apply(FossFactory::database($this->requireDi()));
+        LifetimeMinutes::apply(FossFactory::database($this->requireDi()));
 
         return true;
     }
@@ -90,6 +92,8 @@ class Service implements InjectionAwareInterface
             InstalledVersion::record(FossFactory::database($di));
             // A gateway installed after the module still carries FOSSBilling's install name.
             DefaultTitle::apply(FossFactory::database($di));
+            // A lifetime saved in seconds (up to 0.2.1) moves to the minutes field.
+            LifetimeMinutes::apply(FossFactory::database($di));
         } catch (\Throwable $e) {
             $di['logger']->err('Liddie: the scheduled payment check failed: ' . $e::class);
         }
@@ -203,6 +207,7 @@ class Service implements InjectionAwareInterface
         $di = $this->requireDi();
         InstalledVersion::record(FossFactory::database($di));
         DefaultTitle::apply(FossFactory::database($di));
+        LifetimeMinutes::apply(FossFactory::database($di));
         $primary = FossFactory::primaryGateway($di);
         $dashboard = new Dashboard(FossFactory::database($di));
         $configured = false;

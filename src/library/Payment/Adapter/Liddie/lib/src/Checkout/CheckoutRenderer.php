@@ -218,6 +218,10 @@ final class CheckoutRenderer
             // title ("Pay with crypto") heads the page. Browsers without :has() keep the header.
             . '.card:has(>.card-body>.liddie-checkout)>.card-header{display:none}'
             . '.liddie-checkout{max-width:880px}'
+            // The client theme floats a "Top" button over the bottom-right corner of a phone-width
+            // viewport. Room under the last line keeps it from covering the network-fee sentence
+            // and the footnote when the payer scrolls to the end of the card.
+            . '@media (max-width:575.98px){.liddie-checkout{padding-bottom:4.5rem}}'
             . '.liddie-head{display:flex;align-items:center;gap:.75rem;margin-bottom:1rem}'
             . '.liddie-head-title{font-size:1.25rem;font-weight:600;margin:0;border-left:1px solid var(--bs-border-color,#dee2e6);padding-left:.75rem}'
             . '.liddie-logo-dark{display:none}'
