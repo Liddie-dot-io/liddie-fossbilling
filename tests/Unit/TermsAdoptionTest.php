@@ -8,6 +8,7 @@ use LiddieFOSSBilling\Checkout\CoinCatalogue;
 use LiddieFOSSBilling\I18n\Text;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Domain\CustomerStatus;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\I18n\CustomerMessages;
+use LiddieFOSSBilling\Vendor\Liddie\PluginCore\I18n\PayerContext;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\I18n\Terms;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Service\PaymentCreationFailed;
 use PHPUnit\Framework\TestCase;
@@ -51,7 +52,82 @@ final class TermsAdoptionTest extends TestCase
     {
         foreach (CustomerStatus::cases() as $status) {
             self::assertSame(Terms::statusLabel($status), Text::statusLabel($status), $status->value);
-            self::assertSame(CustomerMessages::forStatus($status), Text::forStatus($status), $status->value);
+            foreach ([true, false] as $onPaymentPage) {
+                self::assertSame(CustomerMessages::forStatus($status, PayerContext::Invoice, $onPaymentPage), Text::forStatus($status, $onPaymentPage), $status->value);
+            }
+        }
+    }
+
+    /** Every payer sentence is the invoice variant: never "order", never "the store" (core 5ccd305). */
+    public function testEveryPayerSentenceIsTheInvoiceVariant(): void
+    {
+        $texts = [];
+        foreach (CustomerStatus::cases() as $status) {
+            $texts[] = Text::forStatus($status, true);
+            $texts[] = Text::forStatus($status, false);
+        }
+        $reasons = [
+            PaymentCreationFailed::NOT_CONFIGURED, PaymentCreationFailed::CONFIGURATION, PaymentCreationFailed::ORDER_NOT_FOUND,
+            PaymentCreationFailed::ORDER_NOT_PAYABLE, PaymentCreationFailed::UNSUPPORTED_CURRENCY, PaymentCreationFailed::INVALID_AMOUNT,
+            PaymentCreationFailed::BELOW_MINIMUM, PaymentCreationFailed::ORDER_CHANGED, PaymentCreationFailed::TEMPORARY,
+            PaymentCreationFailed::REJECTED, 'something-new',
+        ];
+        foreach ($reasons as $reason) {
+            foreach ([null, 'LTC'] as $coin) {
+                foreach ([true, false] as $certain) {
+                    $failure = new PaymentCreationFailed($reason, 'x', null, null, $certain);
+                    self::assertSame(CustomerMessages::forRefusal($failure, PayerContext::Invoice, $coin), Text::forCreationFailure($failure, $coin), $reason);
+                    $texts[] = Text::forCreationFailure($failure, $coin);
+                }
+            }
+        }
+        foreach ($texts as $text) {
+            self::assertDoesNotMatchRegularExpression('/\border\b|the store/i', $text);
+        }
+    }
+
+    /** Every below-minimum variant the core can pick in the invoice context, with and without a figure. */
+    public function testBelowMinimumIsTheCoreInvoiceSentenceForEveryVariant(): void
+    {
+        foreach ([null, 'LTC'] as $coin) {
+            foreach ([true, false] as $certain) {
+                self::assertSame(CustomerMessages::belowMinimum($coin, $certain, false, PayerContext::Invoice), Text::belowMinimum(null, null, $certain, $coin));
+            }
+            self::assertSame(sprintf(CustomerMessages::belowMinimum($coin, true, true, PayerContext::Invoice), '23.00', 'EUR'), Text::belowMinimum('23', 'EUR', true, $coin));
+            self::assertSame(CustomerMessages::belowMinimum($coin, false, false, PayerContext::Invoice), Text::belowMinimum('23', 'EUR', false, $coin), 'An uncertain refusal never quotes a figure');
+        }
+        self::assertSame(CustomerMessages::BELOW_MINIMUM_ANY_COIN_INVOICE, Text::belowMinimum(null, null), 'No coin chosen: "to pay with crypto"');
+    }
+
+    public function testTheTestModeNoticeIsTheCoreNotice(): void
+    {
+        self::assertSame(Terms::TEST_MODE_NOTICE, Text::testMode());
+        self::assertSame(CustomerMessages::TEST_MODE, Text::testMode());
+    }
+
+    /**
+     * Text::message() lists every payer sentence as a literal msgid, so FOSSBilling's extractor
+     * sees each one. A sentence the core can return but the list misses would still be shown,
+     * through a non-literal msgid; this test fails first.
+     */
+    public function testEveryInvoiceSentenceOfTheCoreIsALiteralMsgid(): void
+    {
+        $source = (string) file_get_contents(self::SOURCE . '/library/Payment/Adapter/Liddie/lib/src/I18n/Text.php');
+        $sentences = [CustomerMessages::TEST_MODE];
+        foreach (CustomerStatus::cases() as $status) {
+            $sentences[] = CustomerMessages::forStatus($status, PayerContext::Invoice, true);
+            $sentences[] = CustomerMessages::forStatus($status, PayerContext::Invoice, false);
+        }
+        foreach ([null, 'LTC'] as $coin) {
+            foreach ([[true, false], [true, true], [false, false]] as [$certain, $figure]) {
+                $sentences[] = CustomerMessages::belowMinimum($coin, $certain, $figure, PayerContext::Invoice);
+            }
+        }
+        foreach ([PaymentCreationFailed::NOT_CONFIGURED, PaymentCreationFailed::ORDER_NOT_PAYABLE, PaymentCreationFailed::UNSUPPORTED_CURRENCY, PaymentCreationFailed::INVALID_AMOUNT, PaymentCreationFailed::ORDER_CHANGED, PaymentCreationFailed::TEMPORARY, PaymentCreationFailed::REJECTED] as $reason) {
+            $sentences[] = CustomerMessages::forRefusal(new PaymentCreationFailed($reason, 'x'), PayerContext::Invoice, 'LTC');
+        }
+        foreach (array_unique($sentences) as $sentence) {
+            self::assertStringContainsString("self::t('" . $sentence . "')", $source, $sentence);
         }
     }
 
@@ -65,13 +141,10 @@ final class TermsAdoptionTest extends TestCase
     public function testShopperMessagesAreTheCoreOnes(): void
     {
         $messages = Terms::shopperMessages();
-        self::assertSame($messages['belowMinimum'], Text::belowMinimum(null, null));
-        self::assertSame(sprintf($messages['belowMinimumWithFigure'], '23.00', 'EUR'), Text::belowMinimum('23', 'EUR'));
-        self::assertSame($messages['possiblyBelowMinimum'], Text::belowMinimum('23', 'EUR', false));
         self::assertSame($messages['unavailable'], Text::forCreationFailure(new PaymentCreationFailed(PaymentCreationFailed::NOT_CONFIGURED, 'x')));
         self::assertSame($messages['temporary'], Text::forCreationFailure(new PaymentCreationFailed(PaymentCreationFailed::TEMPORARY, 'x')));
         self::assertSame($messages['rejected'], Text::forCreationFailure(new PaymentCreationFailed(PaymentCreationFailed::REJECTED, 'x')));
-        self::assertSame($messages['partiallyPaid'] . ' Received: 0.3 LTC. Remaining: 0.3 LTC.', Text::partiallyPaid('0.3', '0.3', 'LTC'));
+        self::assertSame(CustomerMessages::STATUS_PARTIALLY_PAID_INVOICE_ON_PAYMENT_PAGE . ' Received: 0.3 LTC. Remaining: 0.3 LTC.', Text::partiallyPaid('0.3', '0.3', 'LTC'), 'Shown above Continue to payment: no "return to the payment page"');
     }
 
     /**
@@ -107,11 +180,24 @@ final class TermsAdoptionTest extends TestCase
             'Cryptocurrency (Liddie)',
             // Core 91672d7: the label of a payment that cannot be found is "Payment not found".
             "self::t('Unknown')",
+            // Core 5ccd305: the invoice sentences replace the adapter's own refusal wording.
+            'can no longer be paid',
+            'This invoice cannot be found',
+            'Crypto payment is not available for invoices in',
+            'your order is confirmed',
+            'add items to your order',
+        ];
+        $payerOnly = [
+            // The order variants of the payer sentences never appear in this adapter's source.
+            'You can pay the order again',
+            'the order total is not covered',
+            'We could not find a payment for this order',
+            'being reviewed by the store',
         ];
         $checked = 0;
         foreach ($this->scannedFiles() as $path) {
             $source = (string) file_get_contents($path);
-            foreach ($old as $variant) {
+            foreach ([...$old, ...$payerOnly] as $variant) {
                 self::assertStringNotContainsString($variant, $source, $path);
             }
             $checked++;

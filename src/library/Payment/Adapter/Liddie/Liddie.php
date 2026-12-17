@@ -19,10 +19,13 @@ use LiddieFOSSBilling\Checkout\CoinCatalogue;
 use LiddieFOSSBilling\Config\GatewayConfig;
 use LiddieFOSSBilling\I18n\Text;
 use LiddieFOSSBilling\Ipn\IpnProcessor;
+use LiddieFOSSBilling\Ipn\IpnResult;
+use LiddieFOSSBilling\Ipn\LegacyReturn;
 use LiddieFOSSBilling\LiddieGateway;
 use LiddieFOSSBilling\Platform\FossFactory;
 use LiddieFOSSBilling\Platform\FossTransactions;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Domain\CheckoutUrls;
+use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Domain\Environment;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Service\PaymentCreationFailed;
 
 require_once __DIR__ . '/lib/bootstrap.php';
@@ -161,6 +164,7 @@ class Payment_Adapter_Liddie implements FOSSBilling\InjectionAwareInterface
             $invoice->total,
             $invoice->currency,
             (bool) ($this->config['auto_redirect'] ?? false),
+            $gateway->config()->environment === Environment::Sandbox,
         );
 
         return $renderer->render($view);
@@ -184,6 +188,29 @@ class Payment_Adapter_Liddie implements FOSSBilling\InjectionAwareInterface
         (new FossTransactions($gateway->database()))->record($transactionId, $result);
         if (!$result->ok()) {
             throw new Payment_Exception($result->note, null, $result->httpStatus);
+        }
+        $this->sendLegacyReturnToPaymentPage($result);
+    }
+
+    /**
+     * A payment started before 0.2.1 returns the payer through ipn.php, which would land on
+     * the bare invoice page. Send the payer to the Liddie payment page instead, which states
+     * the payment (LegacyReturn). FOSSBilling's own emitResponse() answers and ends the
+     * request, as ipn.php does for its redirect; the transaction note is already recorded.
+     */
+    private function sendLegacyReturnToPaymentPage(IpnResult $result): void
+    {
+        $request = $this->di['request'] ?? null;
+        if (!is_object($request) || !isset($request->query, $request->server) || $result->invoiceId === null) {
+            return;
+        }
+        $query = $request->query->all();
+        $script = $request->server->get('SCRIPT_NAME');
+        $invoice = $this->gateway()->billing()->invoice($result->invoiceId);
+        $page = $invoice === null ? null : $this->di()['url']->link('invoice/banklink/' . $invoice->hash . '/' . (int) ($this->config['gateway_id'] ?? 0));
+        $target = LegacyReturn::target($result, is_array($query) ? $query : [], is_string($script) ? $script : '', is_string($page) ? $page : null);
+        if ($target !== null && function_exists('emitResponse') && class_exists(\Symfony\Component\HttpFoundation\RedirectResponse::class)) {
+            emitResponse(new \Symfony\Component\HttpFoundation\RedirectResponse($target, 303));
         }
     }
 

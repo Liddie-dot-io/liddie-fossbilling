@@ -153,7 +153,40 @@ namespace Symfony\Component\Console\Command {
     }
 }
 
+namespace Symfony\Component\HttpFoundation {
+    if (!class_exists(Response::class, false)) {
+        class Response
+        {
+        }
+    }
+
+    if (!class_exists(RedirectResponse::class, false)) {
+        class RedirectResponse extends Response
+        {
+            public function __construct(private readonly string $url, public readonly int $status = 302)
+            {
+            }
+
+            public function getTargetUrl(): string
+            {
+                return $this->url;
+            }
+        }
+    }
+}
+
 namespace {
+    if (!function_exists('emitResponse')) {
+        /**
+         * FOSSBilling's load.php sends the response and exits. The stand-in throws instead, so a
+         * test sees what would have been sent.
+         */
+        function emitResponse(\Symfony\Component\HttpFoundation\Response $response): never
+        {
+            throw new \RuntimeException('emitResponse ' . ($response instanceof \Symfony\Component\HttpFoundation\RedirectResponse ? $response->status . ' ' . $response->getTargetUrl() : 'response'));
+        }
+    }
+
     if (!class_exists(Box_App::class, false)) {
         class Box_App
         {

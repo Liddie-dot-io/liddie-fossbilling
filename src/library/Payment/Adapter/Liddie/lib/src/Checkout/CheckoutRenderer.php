@@ -9,6 +9,8 @@ use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Service\PaymentCreationFailed;
 
 /**
  * Renders the checkout box inside FOSSBilling's payment page (client theme, Bootstrap 5).
+ * The box carries its own title ("Pay with crypto"); its stylesheet hides FOSSBilling's generic
+ * "Processing Payment..." card header on the card that holds it (see style()).
  * Every dynamic value is escaped; the only script is the redirect to the Liddie checkout,
  * whose URL the SDK already validated as an HTTPS Liddie checkout link.
  */
@@ -18,6 +20,8 @@ final class CheckoutRenderer
      * @param string $adapterBaseUrl Public URL of the adapter directory (library/Payment/Adapter/Liddie/), with a trailing slash.
      *     Logos are under assets/, coin icons under the core icon set liddie-core/assets/coins/.
      * @param string $pickerAction URL of the FOSSBilling payment page for this invoice and gateway.
+     * @param bool $testMode True while the gateway runs in the Liddie sandbox: the payer reads the
+     *     core test-mode notice (Terms::TEST_MODE_NOTICE) on every view.
      */
     public function __construct(
         private readonly string $adapterBaseUrl,
@@ -25,6 +29,7 @@ final class CheckoutRenderer
         private readonly string $invoiceTotal,
         private readonly string $invoiceCurrency,
         private readonly bool $autoRedirect,
+        private readonly bool $testMode = false,
     ) {
     }
 
@@ -39,6 +44,9 @@ final class CheckoutRenderer
             . '<img class="liddie-logo liddie-logo-dark" src="' . self::e($this->adapterBaseUrl . 'assets/liddie-dark.svg') . '" alt="Liddie" height="22">'
             . '<h2 class="liddie-head-title">' . self::e(Text::checkout('title')) . '</h2>'
             . '</div>';
+        if ($this->testMode) {
+            $html .= '<p class="liddie-test-mode" role="note">' . self::e(Text::testMode()) . '</p>';
+        }
         $html .= '<div class="liddie-total"><span>' . self::e(Text::checkout('invoice_total')) . '</span><strong>'
             . self::e($this->invoiceTotal . ' ' . $this->invoiceCurrency) . '</strong></div>';
 
@@ -185,6 +193,11 @@ final class CheckoutRenderer
     private static function style(): string
     {
         return '<style>'
+            // FOSSBilling's payment page puts its own card header ("Processing Payment...", "Thank
+            // you for your patience.") above every gateway's HTML, and offers no adapter setting
+            // for it. On the card that holds this box only, the header is hidden so the Liddie
+            // title ("Pay with crypto") heads the page. Browsers without :has() keep the header.
+            . '.card:has(>.card-body>.liddie-checkout)>.card-header{display:none}'
             . '.liddie-checkout{max-width:880px}'
             . '.liddie-head{display:flex;align-items:center;gap:.75rem;margin-bottom:1rem}'
             . '.liddie-head-title{font-size:1.25rem;font-weight:600;margin:0;border-left:1px solid var(--bs-border-color,#dee2e6);padding-left:.75rem}'
@@ -192,6 +205,7 @@ final class CheckoutRenderer
             . '[data-bs-theme=dark] .liddie-logo-light{display:none}[data-bs-theme=dark] .liddie-logo-dark{display:inline}'
             . '.liddie-total{display:flex;justify-content:space-between;align-items:baseline;padding:.75rem 1rem;border:1px solid var(--bs-border-color,#dee2e6);border-radius:var(--bs-border-radius,.375rem);margin-bottom:1rem}'
             . '.liddie-total strong{font-size:1.15rem}'
+            . '.liddie-test-mode{display:inline-block;margin:0 0 1rem;padding:.25rem .6rem;font-size:.85rem;font-weight:600;border:1px solid var(--bs-warning-border-subtle,#ffe69c);border-radius:var(--bs-border-radius,.375rem);color:var(--bs-warning-text-emphasis,#664d03);background-color:var(--bs-warning-bg-subtle,#fff3cd)}'
             . '.liddie-intro{margin-bottom:.75rem}'
             . '.liddie-message.alert-warning{color:var(--bs-warning-text-emphasis,#664d03);background-color:var(--bs-warning-bg-subtle,#fff3cd);border-color:var(--bs-warning-border-subtle,#ffe69c)}'
             . '.liddie-message.alert-danger{color:var(--bs-danger-text-emphasis,#58151c);background-color:var(--bs-danger-bg-subtle,#f8d7da);border-color:var(--bs-danger-border-subtle,#f1aeb5)}'

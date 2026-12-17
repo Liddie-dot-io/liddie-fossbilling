@@ -17,7 +17,8 @@ use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Service\WebhookResponse;
  *   with the merchant key and applies the decision once. The webhook is a hint, never proof.
  * - The payer returning from the hosted checkout (GET ...&redirect=1&invoice_hash=...): the
  *   invoice hash is compared in constant time, then the payment is read back through the
- *   same path. ipn.php then sends the payer to the invoice page.
+ *   same path. Only payments started before 0.2.1 return this way; the adapter then sends the
+ *   payer to the Liddie payment page, which states the payment (LegacyReturn).
  *
  * Anything else is refused and changes nothing.
  */

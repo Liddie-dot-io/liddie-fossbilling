@@ -107,6 +107,58 @@ final class GlueTest extends TestCase
         self::assertSame('https://b.example/p?x=1&liddie_return=1', \LiddieFOSSBilling\Checkout\CheckoutFlow::returnUrl('https://b.example/p?x=1'));
     }
 
+    /**
+     * A payment started before 0.2.1 returns the payer through ipn.php, which would land on the
+     * bare invoice page ("Payment methods", status Unpaid). Once the return is handled, the payer
+     * is sent to the Liddie payment page with the return marker, which states the payment.
+     */
+    public function testALegacyIpnReturnSendsThePayerToThePaymentPageThatStatesThePayment(): void
+    {
+        $adapter = new \Payment_Adapter_Liddie(Fixtures::config(['LTC']));
+        $hash = Fixtures::hashOf(Fixtures::INVOICE);
+        $adapter->setDi($this->di(self::liveRequest(['gateway_id' => (string) Fixtures::GATEWAY, 'invoice_id' => (string) Fixtures::INVOICE, 'invoice_hash' => $hash, 'redirect' => '1'], '/ipn.php')));
+        $this->pdo->exec("INSERT INTO \"transaction\" (id, status) VALUES (5, 'received')");
+
+        try {
+            $adapter->processTransaction(null, 5, ['get' => ['invoice_id' => (string) Fixtures::INVOICE, 'invoice_hash' => $hash, 'redirect' => '1']], Fixtures::GATEWAY);
+            self::fail('The payer must be sent to the payment page');
+        } catch (\RuntimeException $e) {
+            self::assertSame('emitResponse 303 https://billing.example/invoice/banklink/' . $hash . '/' . Fixtures::GATEWAY . '?liddie_return=1', $e->getMessage());
+        }
+        $statement = $this->pdo->query('SELECT status, note FROM "transaction" WHERE id = 5');
+        self::assertInstanceOf(\PDOStatement::class, $statement);
+        $row = $statement->fetch(\PDO::FETCH_ASSOC);
+        self::assertIsArray($row);
+        self::assertSame('processed', $row['status'], 'The note is recorded before the payer is sent on');
+    }
+
+    public function testARefusedLegacyReturnKeepsTheIpnAnswerAndRedirectsNowhereElse(): void
+    {
+        $adapter = new \Payment_Adapter_Liddie(Fixtures::config(['LTC']));
+        $adapter->setDi($this->di(self::liveRequest(['invoice_id' => (string) Fixtures::INVOICE, 'invoice_hash' => 'forged', 'redirect' => '1'], '/ipn.php')));
+        $this->pdo->exec("INSERT INTO \"transaction\" (id, status) VALUES (6, 'received')");
+
+        try {
+            $adapter->processTransaction(null, 6, ['get' => ['invoice_id' => (string) Fixtures::INVOICE, 'invoice_hash' => 'forged', 'redirect' => '1']], Fixtures::GATEWAY);
+            self::fail('A forged return is refused');
+        } catch (\Payment_Exception $e) {
+            self::assertSame(403, $e->getCode());
+        }
+    }
+
+    public function testAReturnTransactionReprocessedOutsideIpnSendsNothing(): void
+    {
+        $adapter = new \Payment_Adapter_Liddie(Fixtures::config(['LTC']));
+        $hash = Fixtures::hashOf(Fixtures::INVOICE);
+        // An administrator reprocessing the stored transaction: the live request is the admin API.
+        $adapter->setDi($this->di(self::liveRequest([], '/index.php')));
+        $this->pdo->exec("INSERT INTO \"transaction\" (id, status) VALUES (7, 'received')");
+
+        $adapter->processTransaction(null, 7, ['get' => ['invoice_id' => (string) Fixtures::INVOICE, 'invoice_hash' => $hash, 'redirect' => '1']], Fixtures::GATEWAY);
+
+        $this->addToAssertionCount(1);
+    }
+
     public function testTheModuleCountsAsActiveOnlyWhenInstalled(): void
     {
         self::assertFalse(FossFactory::moduleActive($this->di()), 'a missing row means the module is not active');
@@ -148,7 +200,35 @@ final class GlueTest extends TestCase
         ], $sink->lines);
     }
 
-    private function di(): \Pimple\Container
+    /** @param array<string, string> $query */
+    private static function liveRequest(array $query, string $script): object
+    {
+        $bag = static fn (array $values): object => new class ($values) {
+            /** @param array<string, string> $values */
+            public function __construct(private readonly array $values)
+            {
+            }
+
+            /** @return array<string, string> */
+            public function all(): array
+            {
+                return $this->values;
+            }
+
+            public function get(string $key): ?string
+            {
+                return $this->values[$key] ?? null;
+            }
+        };
+
+        return new class ($bag($query), $bag(['SCRIPT_NAME' => $script])) {
+            public function __construct(public readonly object $query, public readonly object $server)
+            {
+            }
+        };
+    }
+
+    private function di(?object $request = null): \Pimple\Container
     {
         $invoice = (object) ['id' => Fixtures::INVOICE, 'hash' => Fixtures::hashOf(Fixtures::INVOICE), 'status' => 'unpaid', 'currency' => 'EUR', 'client_id' => 1];
 
@@ -203,6 +283,7 @@ final class GlueTest extends TestCase
                     return 'https://billing.example/' . $path;
                 }
             },
+            'request' => $request,
         ]);
     }
 }

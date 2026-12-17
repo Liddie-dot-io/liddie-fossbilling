@@ -33,10 +33,12 @@ final class TextAndRendererTest extends TestCase
     {
         $texts = [];
         foreach (self::REASONS as $reason) {
-            $texts[] = Text::forCreationFailure(new PaymentCreationFailed($reason, 'internal detail HTTP 500'), 'EUR');
+            $texts[] = Text::forCreationFailure(new PaymentCreationFailed($reason, 'internal detail HTTP 500'), 'LTC');
+            $texts[] = Text::forCreationFailure(new PaymentCreationFailed($reason, 'internal detail HTTP 500'), null);
         }
         foreach (CustomerStatus::cases() as $status) {
-            $texts[] = Text::forStatus($status);
+            $texts[] = Text::forStatus($status, true);
+            $texts[] = Text::forStatus($status, false);
             $texts[] = Text::statusLabel($status);
         }
         $texts[] = Text::belowMinimum(null, null);
@@ -45,26 +47,68 @@ final class TextAndRendererTest extends TestCase
             self::assertMatchesRegularExpression('/^[\x20-\x7E]+$/D', $text);
             self::assertStringNotContainsString('internal detail', $text);
         }
-        self::assertSame('This invoice can no longer be paid. Please contact support.', Text::forCreationFailure(new PaymentCreationFailed(PaymentCreationFailed::ORDER_NOT_PAYABLE, 'x')));
+        self::assertSame('This invoice cannot be paid. Please contact support.', Text::forCreationFailure(new PaymentCreationFailed(PaymentCreationFailed::ORDER_NOT_PAYABLE, 'x')));
     }
 
     public function testBelowMinimumQuotesTheFigureInTheInvoiceCurrencyOnly(): void
     {
-        self::assertSame('This amount is below the minimum for the selected payment method (minimum 4.60 EUR). Choose another payment method or add items to your order.', Text::belowMinimum('4.6', 'EUR'));
-        self::assertSame('This amount is below the minimum for the selected payment method (minimum 23.00 EUR). Choose another payment method or add items to your order.', Text::belowMinimum('22.991', 'EUR'), 'A minimum is never shown lower than it is');
-        self::assertSame('This amount is below the minimum for the selected payment method. Choose another payment method or add items to your order.', Text::belowMinimum(null, 'EUR'));
-        self::assertSame('This amount is below the minimum for the selected payment method. Choose another payment method or add items to your order.', Text::belowMinimum('-1', 'EUR'));
-        self::assertSame('This amount is below the minimum for the selected payment method. Choose another payment method or add items to your order.', Text::belowMinimum('5', '<b>'));
-        self::assertSame('This amount may be below the minimum for the selected payment method. Choose another payment method or add items to your order.', Text::belowMinimum('4.6', 'EUR', false));
+        self::assertSame('This amount is below the minimum for the selected payment method (minimum 4.60 EUR). Choose another payment method.', Text::belowMinimum('4.6', 'EUR', true, 'LTC'));
+        self::assertSame('This amount is below the minimum for the selected payment method (minimum 23.00 EUR). Choose another payment method.', Text::belowMinimum('22.991', 'EUR', true, 'LTC'), 'A minimum is never shown lower than it is');
+        self::assertSame('This amount is below the minimum for the selected payment method. Choose another payment method.', Text::belowMinimum(null, 'EUR', true, 'LTC'));
+        self::assertSame('This amount is below the minimum for the selected payment method. Choose another payment method.', Text::belowMinimum('-1', 'EUR', true, 'LTC'));
+        self::assertSame('This amount is below the minimum for the selected payment method. Choose another payment method.', Text::belowMinimum('5', '<b>', true, 'LTC'));
+        self::assertSame('This amount may be below the minimum for the selected payment method. Choose another payment method.', Text::belowMinimum('4.6', 'EUR', false, 'LTC'), 'An uncertain refusal never quotes a figure');
         self::assertSame('Minimum 23.00 EUR', Text::minimumLine('23', 'EUR'));
         self::assertNull(Text::minimumLine('0', 'EUR'));
     }
 
-    public function testUnsupportedCurrencyNamesTheInvoiceCurrencyOnlyWhenItIsAPlainCode(): void
+    /** No coin chosen (the payer picks on Liddie, or every offered coin is below): never "the selected payment method". */
+    public function testBelowMinimumWithoutACoinSaysToPayWithCrypto(): void
     {
-        self::assertSame('Crypto payment is not available for invoices in USD. Please choose another payment method.', Text::unsupportedCurrency('USD'));
-        self::assertSame('This payment method does not support the currency of this invoice. Please choose another payment method.', Text::unsupportedCurrency('<b>'));
-        self::assertSame('This payment method does not support the currency of this invoice. Please choose another payment method.', Text::unsupportedCurrency(null));
+        self::assertSame('This amount is below the minimum to pay with crypto. Choose another payment method.', Text::belowMinimum(null, null));
+        self::assertSame('This amount is below the minimum to pay with crypto (minimum 4.60 EUR). Choose another payment method.', Text::belowMinimum('4.6', 'EUR'));
+        self::assertSame('This amount may be below the minimum to pay with crypto. Choose another payment method.', Text::belowMinimum('4.6', 'EUR', false));
+        self::assertSame('This amount is below the minimum to pay with crypto. Choose another payment method.', Text::forCreationFailure(new PaymentCreationFailed(PaymentCreationFailed::BELOW_MINIMUM, 'x')));
+        self::assertSame('This amount is below the minimum for the selected payment method. Choose another payment method.', Text::forCreationFailure(new PaymentCreationFailed(PaymentCreationFailed::BELOW_MINIMUM, 'x'), 'LTC'));
+    }
+
+    public function testRefusalsUseTheCoreInvoiceSentences(): void
+    {
+        self::assertSame('This payment method does not support the currency of this invoice.', Text::unsupportedCurrency());
+        self::assertSame('This payment method does not support the currency of this invoice.', Text::forCreationFailure(new PaymentCreationFailed(PaymentCreationFailed::UNSUPPORTED_CURRENCY, 'x'), 'LTC'));
+        self::assertSame('This invoice cannot be paid. Please contact support.', Text::forCreationFailure(new PaymentCreationFailed(PaymentCreationFailed::ORDER_NOT_FOUND, 'x')));
+        self::assertSame('This invoice total cannot be paid with this payment method.', Text::forCreationFailure(new PaymentCreationFailed(PaymentCreationFailed::INVALID_AMOUNT, 'x')));
+        self::assertSame('This invoice changed after the payment started. Please contact support.', Text::forCreationFailure(new PaymentCreationFailed(PaymentCreationFailed::ORDER_CHANGED, 'x')));
+    }
+
+    public function testTheSandboxShowsTheCoreTestModeNoticeOnEveryView(): void
+    {
+        $sandbox = new CheckoutRenderer('https://b.example/a/', 'https://b.example/p', '3.00', 'USD', false, true);
+        $live = new CheckoutRenderer('https://b.example/a/', 'https://b.example/p', '3.00', 'USD', false, false);
+        $views = [
+            new CheckoutView(CheckoutView::CHOOSE, ['LTC', 'DOGE']),
+            new CheckoutView(CheckoutView::REFUSED, ['LTC'], 'LTC', Text::belowMinimum('25', 'USD', true, 'LTC'), 'warning', null, false, PaymentCreationFailed::BELOW_MINIMUM),
+            new CheckoutView(CheckoutView::STATUS, [], null, Text::forStatus(CustomerStatus::Paid, false), 'success'),
+            new CheckoutView(CheckoutView::REDIRECT, ['LTC'], 'LTC', null, null, 'https://sandbox.liddie.io/invoice/abc'),
+        ];
+        foreach ($views as $view) {
+            self::assertStringContainsString('<p class="liddie-test-mode" role="note">Test mode: no real money is moved.</p>', $sandbox->render($view), $view->kind);
+            self::assertStringNotContainsString('Test mode', $live->render($view), $view->kind);
+        }
+    }
+
+    /**
+     * FOSSBilling's payment page heads every gateway with "Processing Payment..." / "Thank you
+     * for your patience." The Liddie box hides that header on its own card only, so its own
+     * title ("Pay with crypto") heads the page.
+     */
+    public function testTheBoxHidesFossbillingsGenericHeaderOnItsOwnCardOnly(): void
+    {
+        $html = (new CheckoutRenderer('https://b.example/a/', 'https://b.example/p', '3.00', 'USD', false))->render(new CheckoutView(CheckoutView::CHOOSE, ['LTC']));
+
+        self::assertStringContainsString('.card:has(>.card-body>.liddie-checkout)>.card-header{display:none}', $html);
+        self::assertStringNotContainsString('Processing Payment', $html);
+        self::assertStringContainsString('<h2 class="liddie-head-title">Pay with crypto</h2>', $html);
     }
 
     public function testEveryCheckoutTextExistsAndIsPlainAscii(): void
@@ -94,7 +138,7 @@ final class TextAndRendererTest extends TestCase
     public function testRefusalShowsTheMessageAndDisablesTheRefusedCoin(): void
     {
         $renderer = new CheckoutRenderer('https://b.example/a/', 'https://b.example/p', '3.00', 'USD', true);
-        $message = Text::belowMinimum('25', 'USD');
+        $message = Text::belowMinimum('25', 'USD', true, 'USDT_TRC20');
 
         $html = $renderer->render(new CheckoutView(CheckoutView::REFUSED, ['USDT_TRC20', 'LTC'], 'USDT_TRC20', $message, 'warning', null, false, PaymentCreationFailed::BELOW_MINIMUM, null, null, [], null, ['USDT_TRC20']));
 
@@ -206,10 +250,10 @@ final class TextAndRendererTest extends TestCase
     {
         $renderer = new CheckoutRenderer('https://b.example/lib/Liddie/', 'https://b.example/invoice/banklink/h/3', '49.90', 'EUR', true);
 
-        $html = $renderer->render(new CheckoutView(CheckoutView::PAY_AGAIN, [], null, 'The payment expired before it was completed. You can pay the order again.', 'warning'));
+        $html = $renderer->render(new CheckoutView(CheckoutView::PAY_AGAIN, [], null, 'The payment expired before it was completed. You can pay the invoice again.', 'warning'));
 
         self::assertStringContainsString('data-liddie-status="pay_again"', $html);
-        self::assertStringContainsString('>The payment expired before it was completed. You can pay the order again.<', $html);
+        self::assertStringContainsString('>The payment expired before it was completed. You can pay the invoice again.<', $html);
         self::assertStringContainsString('<a class="btn btn-primary liddie-continue" href="https://b.example/invoice/banklink/h/3">Continue to payment</a>', $html);
         self::assertStringNotContainsString('<script', $html);
         self::assertStringNotContainsString('liddie_return', $html, 'Paying again leaves the return page');
@@ -219,9 +263,9 @@ final class TextAndRendererTest extends TestCase
     {
         $renderer = new CheckoutRenderer('https://b.example/lib/Liddie/', 'https://b.example/p', '49.90', 'EUR', true);
 
-        $html = $renderer->render(new CheckoutView(CheckoutView::CHOOSE, ['LTC', 'DOGE'], null, 'The payment was cancelled. You can pay the order again.', 'warning'));
+        $html = $renderer->render(new CheckoutView(CheckoutView::CHOOSE, ['LTC', 'DOGE'], null, 'The payment was cancelled. You can pay the invoice again.', 'warning'));
 
-        self::assertMatchesRegularExpression('/class="alert alert-warning liddie-message" role="status">The payment was cancelled\. You can pay the order again\.<\/div>.*<form method="get"/s', $html);
+        self::assertMatchesRegularExpression('/class="alert alert-warning liddie-message" role="status">The payment was cancelled\. You can pay the invoice again\.<\/div>.*<form method="get"/s', $html);
     }
 
     /** FB-V3: at 390px the header buttons of the admin page overflowed (flex-nowrap) and the page scrolled sideways. */
@@ -249,7 +293,7 @@ final class TextAndRendererTest extends TestCase
     {
         $renderer = new CheckoutRenderer('https://b.example/a/', 'https://b.example/p', '49.90', 'EUR', true);
 
-        $html = $renderer->render(new CheckoutView(CheckoutView::STATUS, [], null, Text::forStatus(CustomerStatus::Paid), 'success'));
+        $html = $renderer->render(new CheckoutView(CheckoutView::STATUS, [], null, Text::forStatus(CustomerStatus::Paid, false), 'success'));
 
         self::assertStringContainsString('alert alert-success', $html);
         self::assertStringNotContainsString('name="currency"', $html);

@@ -6,6 +6,8 @@ namespace LiddieFOSSBilling\I18n;
 
 use LiddieFOSSBilling\Checkout\CoinCatalogue;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Domain\CustomerStatus;
+use LiddieFOSSBilling\Vendor\Liddie\PluginCore\I18n\CustomerMessages;
+use LiddieFOSSBilling\Vendor\Liddie\PluginCore\I18n\PayerContext;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\I18n\Terms;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Service\PaymentCreationFailed;
 
@@ -18,53 +20,50 @@ use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Service\PaymentCreationFailed;
  * coin names, the minimum line, the status words and the payment-state messages. The
  * msgids below repeat those English sources literally (the extractor needs literals), and
  * TermsAdoptionTest asserts that each one is identical to the core value, so this adapter
- * cannot drift to its own wording. Texts the table has no concept for (a closed invoice,
- * the coin switch, an invoice currency Liddie does not take) are written here with the
- * same words. Plain ASCII, no glyphs.
+ * cannot drift to its own wording. Every payer sentence is the invoice variant the core
+ * picks (PayerContext::Invoice: "invoice", "support", never "order" or "the store"). Texts the
+ * table has no concept for (the coin switch, a replaced payment, the received and remaining
+ * figures) are written here with the same words. Plain ASCII, no glyphs.
  */
 final class Text
 {
+    /** Every sentence below names what the payer pays as an invoice (core PayerContext::Invoice). */
+    private const CONTEXT = PayerContext::Invoice;
+
     /**
-     * @param string|null $invoiceCurrency The invoice currency (named in the unsupported-currency text).
+     * The refusal of a payment, in the invoice context (core CustomerMessages::forRefusal()).
+     *
+     * @param string|null $coin The coin the payment was requested in; null when the payer picks
+     *     the coin on the Liddie checkout page (a below-minimum refusal then says "to pay with crypto").
      * @param string|null $minimumAmount For BELOW_MINIMUM: the minimum to quote, in $minimumCurrency.
      * @param string|null $minimumCurrency For BELOW_MINIMUM: always the invoice currency (never another one).
      */
-    public static function forCreationFailure(PaymentCreationFailed $failure, ?string $invoiceCurrency = null, ?string $minimumAmount = null, ?string $minimumCurrency = null): string
+    public static function forCreationFailure(PaymentCreationFailed $failure, ?string $coin = null, ?string $minimumAmount = null, ?string $minimumCurrency = null): string
     {
-        return match ($failure->reason) {
-            PaymentCreationFailed::NOT_CONFIGURED, PaymentCreationFailed::CONFIGURATION => self::t('This payment method is not available right now. Please choose another payment method.'),
-            PaymentCreationFailed::ORDER_NOT_FOUND => self::t('This invoice cannot be found. Please contact support.'),
-            PaymentCreationFailed::ORDER_NOT_PAYABLE => self::t('This invoice can no longer be paid. Please contact support.'),
-            PaymentCreationFailed::UNSUPPORTED_CURRENCY => self::unsupportedCurrency($invoiceCurrency),
-            PaymentCreationFailed::INVALID_AMOUNT => self::t('This invoice total cannot be paid with this payment method. Please choose another payment method.'),
-            PaymentCreationFailed::BELOW_MINIMUM => self::belowMinimum($minimumAmount, $minimumCurrency, $failure->minimumCertain),
-            PaymentCreationFailed::ORDER_CHANGED => self::t('This invoice changed after the payment started. Please contact support.'),
-            PaymentCreationFailed::TEMPORARY => self::t('The payment could not be started right now. Please try again in a few minutes.'),
-            default => self::t('The payment could not be started. Please try again or choose another payment method.'),
-        };
+        if ($failure->reason === PaymentCreationFailed::BELOW_MINIMUM) {
+            return self::belowMinimum($minimumAmount, $minimumCurrency, $failure->minimumCertain, $coin);
+        }
+
+        return self::message(CustomerMessages::forRefusal($failure, self::CONTEXT, $coin));
     }
 
     /**
-     * The total is below the minimum of the payment method (core shopper messages
-     * belowMinimum, belowMinimumWithFigure, possiblyBelowMinimum).
+     * The total is below the minimum (core CustomerMessages::belowMinimum(), invoice context):
+     * "for the selected payment method" when the payer chose a coin, "to pay with crypto" when
+     * no coin is chosen (the payer picks it on Liddie, or every offered coin is below).
      *
      * @param string|null $amount The minimum, in $currency (the invoice currency), or null when no figure is known.
-     * @param bool $certain False when the core could only infer the minimum from a code-less refusal.
+     * @param bool $certain False when the core could only infer the minimum from a code-less refusal (never quotes a figure).
+     * @param string|null $coin The coin chosen, or null when none is.
      */
-    public static function belowMinimum(?string $amount, ?string $currency, bool $certain = true): string
+    public static function belowMinimum(?string $amount, ?string $currency, bool $certain = true, ?string $coin = null): string
     {
-        if (!$certain) {
-            return self::t('This amount may be below the minimum for the selected payment method. Choose another payment method or add items to your order.');
-        }
-        if ($amount === null || $currency === null) {
-            return self::t('This amount is below the minimum for the selected payment method. Choose another payment method or add items to your order.');
-        }
-        $figure = Terms::minimumAmount($amount, $currency);
-        if ($figure === null || preg_match('/^[A-Z]{3}$/D', $currency) !== 1) {
-            return self::t('This amount is below the minimum for the selected payment method. Choose another payment method or add items to your order.');
-        }
+        $figure = $certain && $amount !== null && $currency !== null && preg_match('/^[A-Z]{3}$/D', $currency) === 1
+            ? Terms::minimumAmount($amount, $currency)
+            : null;
+        $sentence = self::message(CustomerMessages::belowMinimum($coin, $certain, $figure !== null, self::CONTEXT));
 
-        return sprintf(self::t('This amount is below the minimum for the selected payment method (minimum %1$s %2$s). Choose another payment method or add items to your order.'), $figure, $currency);
+        return $figure === null ? $sentence : sprintf($sentence, $figure, $currency);
     }
 
     /** The minimum line under a coin ("Minimum 23.00 EUR"); null when the figure is not a positive amount. */
@@ -85,18 +84,15 @@ final class Text
     }
 
     /** The invoice currency cannot be paid with Liddie (not USD or EUR, or not the account's display currency). */
-    public static function unsupportedCurrency(?string $invoiceCurrency): string
+    public static function unsupportedCurrency(): string
     {
-        if ($invoiceCurrency === null || preg_match('/^[A-Z]{3}$/D', $invoiceCurrency) !== 1) {
-            return self::t('This payment method does not support the currency of this invoice. Please choose another payment method.');
-        }
-
-        return strtr(self::t('Crypto payment is not available for invoices in :currency. Please choose another payment method.'), [':currency' => $invoiceCurrency]);
+        return self::message(CustomerMessages::forRefusal(new PaymentCreationFailed(PaymentCreationFailed::UNSUPPORTED_CURRENCY, 'unsupported currency'), self::CONTEXT, null));
     }
 
     /**
      * An open payment already received part of the amount: the core's partially-paid
-     * message, then what was received and what is still due.
+     * message for a page that offers the Liddie checkout (shown above Continue to payment),
+     * then what was received and what is still due.
      *
      * @param string $received Plain decimal received so far.
      * @param string|null $due Plain decimal still due, when it is known.
@@ -108,7 +104,7 @@ final class Text
             ? strtr(self::t('Received: :received :coin.'), [':received' => $received, ':coin' => $symbol])
             : strtr(self::t('Received: :received :coin. Remaining: :due :coin.'), [':received' => $received, ':due' => $due, ':coin' => $symbol]);
 
-        return self::forStatus(CustomerStatus::PartiallyPaid) . ' ' . $figures;
+        return self::forStatus(CustomerStatus::PartiallyPaid, true) . ' ' . $figures;
     }
 
     /** The previous payment of the invoice was closed and a new one was started. */
@@ -133,19 +129,60 @@ final class Text
         return str_replace(':coin', CoinCatalogue::label($newCoin), self::t('Cancel it and pay in :coin'));
     }
 
-    /** The payment-state message of the core term table (Terms::shopperMessages()). */
-    public static function forStatus(CustomerStatus $status): string
+    /**
+     * The payment-state sentence (core CustomerMessages::forStatus(), invoice context).
+     *
+     * @param bool $onPaymentPage True when the view that shows it offers the Liddie checkout
+     *     (Continue to payment, or the coin picker): the open states then never say "return to
+     *     the payment page", which is where the payer already is.
+     */
+    public static function forStatus(CustomerStatus $status, bool $onPaymentPage): string
     {
-        return match ($status) {
-            CustomerStatus::Paid => self::t('Thank you. Your payment was received and your order is confirmed.'),
-            CustomerStatus::Processing => self::t('Your payment is being confirmed on the network. This page will update when it is complete.'),
-            CustomerStatus::AwaitingPayment => self::t('We have not received your payment yet. If you already sent it, this page will update when it arrives; otherwise return to the payment page to complete it.'),
-            CustomerStatus::PartiallyPaid => self::t('Part of your payment was received, but the order total is not covered yet. Return to the payment page to send the remaining amount.'),
-            CustomerStatus::Underpaid => self::t('Your payment was received but it is less than the order total. The store will contact you.'),
-            CustomerStatus::UnderReview => self::t('Your payment was received and is being reviewed by the store.'),
-            CustomerStatus::Expired => self::t('The payment expired before it was completed. You can pay the order again.'),
-            CustomerStatus::Cancelled => self::t('The payment was cancelled. You can pay the order again.'),
-            CustomerStatus::Unknown => self::t('We could not find a payment for this order.'),
+        return self::message(CustomerMessages::forStatus($status, self::CONTEXT, $onPaymentPage));
+    }
+
+    /** Shown on the payment page while the gateway runs in the sandbox (core Terms::TEST_MODE_NOTICE). */
+    public static function testMode(): string
+    {
+        return self::t('Test mode: no real money is moved.');
+    }
+
+    /**
+     * The payer sentence the core picked, through a literal msgid (FOSSBilling's extractor needs
+     * literals). Every sentence the core can return in the invoice context is listed;
+     * TermsAdoptionTest asserts it, so the default is never reached.
+     */
+    private static function message(string $source): string
+    {
+        return match ($source) {
+            // Refusals.
+            'This payment method is not available right now. Please choose another payment method.' => self::t('This payment method is not available right now. Please choose another payment method.'),
+            'This invoice cannot be paid. Please contact support.' => self::t('This invoice cannot be paid. Please contact support.'),
+            'This payment method does not support the currency of this invoice.' => self::t('This payment method does not support the currency of this invoice.'),
+            'This invoice total cannot be paid with this payment method.' => self::t('This invoice total cannot be paid with this payment method.'),
+            'This invoice changed after the payment started. Please contact support.' => self::t('This invoice changed after the payment started. Please contact support.'),
+            'The payment could not be started right now. Please try again in a few minutes.' => self::t('The payment could not be started right now. Please try again in a few minutes.'),
+            'The payment could not be started. Please try again or choose another payment method.' => self::t('The payment could not be started. Please try again or choose another payment method.'),
+            // Below the minimum: a coin chosen, or none (the payer picks on Liddie).
+            'This amount is below the minimum for the selected payment method. Choose another payment method.' => self::t('This amount is below the minimum for the selected payment method. Choose another payment method.'),
+            'This amount is below the minimum to pay with crypto. Choose another payment method.' => self::t('This amount is below the minimum to pay with crypto. Choose another payment method.'),
+            'This amount is below the minimum for the selected payment method (minimum %1$s %2$s). Choose another payment method.' => self::t('This amount is below the minimum for the selected payment method (minimum %1$s %2$s). Choose another payment method.'),
+            'This amount is below the minimum to pay with crypto (minimum %1$s %2$s). Choose another payment method.' => self::t('This amount is below the minimum to pay with crypto (minimum %1$s %2$s). Choose another payment method.'),
+            'This amount may be below the minimum for the selected payment method. Choose another payment method.' => self::t('This amount may be below the minimum for the selected payment method. Choose another payment method.'),
+            'This amount may be below the minimum to pay with crypto. Choose another payment method.' => self::t('This amount may be below the minimum to pay with crypto. Choose another payment method.'),
+            // Payment states.
+            'Thank you. Your payment was received and your invoice is paid.' => self::t('Thank you. Your payment was received and your invoice is paid.'),
+            'Your payment is being confirmed on the network. This page will update when it is complete.' => self::t('Your payment is being confirmed on the network. This page will update when it is complete.'),
+            'We have not received your payment yet. If you already sent it, this page will update when it arrives; otherwise return to the payment page to complete it.' => self::t('We have not received your payment yet. If you already sent it, this page will update when it arrives; otherwise return to the payment page to complete it.'),
+            'We have not received your payment yet. If you already sent it, this page will update when it arrives; otherwise complete it on the Liddie checkout page.' => self::t('We have not received your payment yet. If you already sent it, this page will update when it arrives; otherwise complete it on the Liddie checkout page.'),
+            'Part of your payment was received, but the invoice total is not covered yet. Return to the payment page to send the remaining amount.' => self::t('Part of your payment was received, but the invoice total is not covered yet. Return to the payment page to send the remaining amount.'),
+            'Part of your payment was received, but the invoice total is not covered yet. Send the remaining amount from the Liddie checkout page.' => self::t('Part of your payment was received, but the invoice total is not covered yet. Send the remaining amount from the Liddie checkout page.'),
+            'Your payment was received but it is less than the invoice total. Support will contact you.' => self::t('Your payment was received but it is less than the invoice total. Support will contact you.'),
+            'Your payment was received and is being reviewed by support.' => self::t('Your payment was received and is being reviewed by support.'),
+            'The payment expired before it was completed. You can pay the invoice again.' => self::t('The payment expired before it was completed. You can pay the invoice again.'),
+            'The payment was cancelled. You can pay the invoice again.' => self::t('The payment was cancelled. You can pay the invoice again.'),
+            'We could not find a payment for this invoice.' => self::t('We could not find a payment for this invoice.'),
+            default => self::t($source),
         };
     }
 

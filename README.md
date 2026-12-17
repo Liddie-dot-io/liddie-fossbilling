@@ -106,8 +106,13 @@ keeps the saved value.
   payment**), expired or cancelled (with the coins to pay again). Nothing is started by the
   return itself. The return does not go through FOSSBilling's `ipn.php`, so it adds no
   transaction to the invoice. Payments started before 0.2.1 keep the return address they
-  were created with (`ipn.php`), and FOSSBilling records each of those returns as a
-  transaction without an amount.
+  were created with (`ipn.php`): FOSSBilling records each of those returns as a
+  transaction without an amount, and the extension then sends the payer to the same
+  payment page (instead of the bare invoice FOSSBilling would show), which states the
+  payment.
+- Every sentence the payer reads is the invoice wording of the Liddie plugin core: "invoice"
+  and "support", never "order" or "the store". While **Enable Test Mode** is on, the payment
+  page also says "Test mode: no real money is moved."
 - A settled payment for an invoice that FOSSBilling no longer considers unpaid (cancelled,
   refunded, or paid by credits or by an administrator) is never credited to the client: it
   is listed as "Under review" with a note, and you refund the payer or apply it by hand.
@@ -150,7 +155,8 @@ must not answer 200.
 1. Test mode on, sandbox key and secret saved, **Test connection** says "Connected" with
    no warnings.
 2. Create an invoice in your Liddie display currency (USD or EUR) of at least 25.00 and open
-   its payment page as the client; pick a coin and continue to the Liddie checkout.
+   its payment page as the client; it says "Test mode: no real money is moved." under the
+   title. Pick a coin and continue to the Liddie checkout.
 3. In the Liddie sandbox, simulate the payment; the invoice becomes **Paid** within seconds
    (webhook) or at the next cron run (payment check).
 4. Run the check by hand at any time: `php console.php liddie:reconcile`.
@@ -160,8 +166,8 @@ must not answer 200.
 | Symptom | Cause and fix |
 |---------|---------------|
 | A coin is disabled with "Minimum 4.60 EUR", or the payer sees "This amount is below the minimum for the selected payment method (minimum 4.60 EUR)." | Every coin has a minimum payment amount. The payment page reads the published minimums before the payer clicks, disables the coins the invoice cannot reach and shows the minimum in the invoice currency under each one. Until Liddie has stated a minimum in the invoice currency once, a coin is disabled only when the invoice is clearly below it, and no figure is shown. When Liddie refused a total as below the minimum without a usable figure, that coin stays disabled for that total for 30 minutes. A published list that shows a lower minimum lifts both at once. The payer can pick another coin, or the invoice total must be higher. **Extensions > Liddie** lists the minimum of each offered coin in your Liddie display currency, once a payment has confirmed that currency. |
-| The payer sees "This amount is below the minimum for the selected payment method." with every coin disabled | The invoice total is below the minimum of every offered coin, so no payment is started. Raise the invoice total or offer a coin with a lower minimum. |
-| The payer sees "Crypto payment is not available for invoices in USD." | The invoice currency is not your Liddie display currency (Liddie takes USD or EUR, and only the display currency of your account). **Extensions > Liddie** shows the refusal; change the display currency in the Liddie dashboard or the **Accepted Currencies** of the gateway. The payment page stops offering the coins for that currency for 15 minutes after a refusal. |
+| The payer sees "This amount is below the minimum to pay with crypto." (every coin disabled, or no coin offered at checkout) | The invoice total is below the minimum of every offered coin (or, with no coin offered, of every coin), so no payment is started. Raise the invoice total or offer a coin with a lower minimum. |
+| The payer sees "This payment method does not support the currency of this invoice." | The invoice currency is not your Liddie display currency (Liddie takes USD or EUR, and only the display currency of your account). **Extensions > Liddie** shows the refusal; change the display currency in the Liddie dashboard or the **Accepted Currencies** of the gateway. The payment page stops offering the coins for that currency for 15 minutes after a refusal. |
 | The payer sees "This payment method is not available right now." | The keys are missing or wrong, or the Liddie module is deactivated. The FOSSBilling log and **Extensions > Liddie** name the problem. |
 | The payer sees "This amount may be below the minimum for the selected payment method." | Liddie refused the payment without saying why, and the invoice total is close to the published minimum (converted at an estimated exchange rate). The payer can pick another coin, or the invoice total must be higher. |
 | **Test connection** answers "Connected" with warnings | The key works, but the setup makes Liddie refuse some invoices: an accepted currency that is not your Liddie display currency, or a refusal already recorded. Follow the text of each warning. |
@@ -173,11 +179,15 @@ must not answer 200.
 
 ## Known limitations
 
-- The invoice payment page of FOSSBilling shows its own heading, "Processing Payment...",
-  with "Thank you for your patience." above the Liddie box. The heading belongs to the
-  FOSSBilling theme template `modules/Invoice/templates/client/mod_invoice_banklink.html.twig`
-  and is shown for every gateway; a payment adapter only fills the card body below it. To
-  change it, override that template in your client theme.
+- FOSSBilling's invoice payment page (`modules/Invoice/templates/client/mod_invoice_banklink.html.twig`)
+  puts its own card header, "Processing Payment..." with "Thank you for your patience.",
+  above the HTML of every gateway, and gives a payment adapter no setting for it: the
+  adapter only returns the card body. The Liddie box hides that header on its own card with
+  a style rule (`:has()`), so its title "Pay with crypto" heads the page. Browsers without
+  `:has()` support (before Chrome 105, Firefox 121, Safari 15.4) still show the header. The
+  browser tab title stays "Processing Payment..." (the same template's `meta_title` block,
+  which the adapter cannot reach); override that template in your client theme
+  (`html_custom/`) to change it.
 
 ## Deactivate or uninstall
 

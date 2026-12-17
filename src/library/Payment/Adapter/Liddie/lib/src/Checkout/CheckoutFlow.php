@@ -27,8 +27,8 @@ use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Support\Decimal;
  * The invoice payment step (FOSSBilling calls the adapter's getHtml()).
  *
  * Decided locally first, without a Liddie request:
- * - A paid invoice shows that it is paid; a cancelled or refunded one says it can no longer
- *   be paid. Neither ever shows the coin picker or starts a payment.
+ * - A paid invoice shows that it is paid; a cancelled or refunded one says it cannot be
+ *   paid. Neither ever shows the coin picker or starts a payment.
  * - An invoice currency Liddie cannot take (not USD or EUR, or not the account's display
  *   currency as Liddie stated it in a recent refusal) is refused with a clear text, no picker.
  * - Each coin is compared with its minimum by the core prefetch (PublishedMinimums: one public
@@ -138,13 +138,14 @@ final class CheckoutFlow
             case CustomerStatus::Processing:
             case CustomerStatus::Underpaid:
             case CustomerStatus::UnderReview:
-                return new CheckoutView(CheckoutView::STATUS, [], null, Text::forStatus($returnedStatus), $returnedStatus === CustomerStatus::Processing ? 'info' : 'warning');
+                return new CheckoutView(CheckoutView::STATUS, [], null, Text::forStatus($returnedStatus, false), $returnedStatus === CustomerStatus::Processing ? 'info' : 'warning');
             case CustomerStatus::Expired:
             case CustomerStatus::Cancelled:
                 $closedPayment = $returnedStatus;
                 break;
             case CustomerStatus::AwaitingPayment:
-                $stateNotice = Text::forStatus($returnedStatus);
+                // Shown above the coin picker or Continue to payment: the Liddie checkout is on this page.
+                $stateNotice = Text::forStatus($returnedStatus, true);
                 break;
             case CustomerStatus::PartiallyPaid:
                 // Continue the payment from the core's own read: no second Liddie read.
@@ -158,7 +159,7 @@ final class CheckoutFlow
         }
         if ($closedPayment !== null && \count($coins) <= 1) {
             // Never start a new payment from the return itself: the payer chooses to pay again.
-            return new CheckoutView(CheckoutView::PAY_AGAIN, [], null, Text::forStatus($closedPayment), 'warning');
+            return new CheckoutView(CheckoutView::PAY_AGAIN, [], null, Text::forStatus($closedPayment, true), 'warning');
         }
         // With a payment already attached, the payer may be resuming it: the minimums are only
         // shown, never enforced locally (Liddie decides; a funded payment is never blocked).
@@ -169,7 +170,8 @@ final class CheckoutFlow
         if (\count($coins) > 1 && \count($blocked) === \count($coins)) {
             [$amount, $currency] = self::lowest($minimums);
 
-            return self::refused(PaymentCreationFailed::BELOW_MINIMUM, Text::belowMinimum($amount, $currency), 'warning');
+            // No coin is chosen: every offered coin is below, so the sentence says "to pay with crypto".
+            return self::refused(PaymentCreationFailed::BELOW_MINIMUM, Text::belowMinimum($amount, $currency, true, null), 'warning');
         }
 
         $selected = null;
@@ -189,7 +191,7 @@ final class CheckoutFlow
             } else {
                 $preselect = $open !== null && \in_array($open['currency'], $coins, true) ? $open['currency'] : null;
                 $closedPayment ??= $open === null && $order !== null ? $this->closedPaymentStatus($invoiceId, $order) : null;
-                $message = $closedPayment !== null ? Text::forStatus($closedPayment) : $stateNotice;
+                $message = $closedPayment !== null ? Text::forStatus($closedPayment, true) : $stateNotice;
 
                 return new CheckoutView(CheckoutView::CHOOSE, $coins, $preselect, $message, $closedPayment !== null ? 'warning' : ($message !== null ? 'info' : null), null, false, null, null, null, $minimums, null, $blocked);
             }
@@ -201,7 +203,7 @@ final class CheckoutFlow
             $this->gateway->logger()->log('info', 'Checkout: the invoice total is below the minimum payment; no payment was requested', ['invoiceId' => $invoiceId, 'payCurrency' => $selected ?? 'any']);
             $alternatives = \count($coins) > 1;
 
-            return new CheckoutView(CheckoutView::REFUSED, $alternatives ? $coins : [], $selected, Text::belowMinimum($local->amount, $local->currency), 'warning', null, false, PaymentCreationFailed::BELOW_MINIMUM, null, null, $minimums, null, $blocked);
+            return new CheckoutView(CheckoutView::REFUSED, $alternatives ? $coins : [], $selected, Text::belowMinimum($local->amount, $local->currency, true, $selected), 'warning', null, false, PaymentCreationFailed::BELOW_MINIMUM, null, null, $minimums, null, $blocked);
         }
 
 
@@ -248,7 +250,7 @@ final class CheckoutFlow
         $outcome = $result->settledOutcome ?? Outcome::Pending;
         $status = CustomerStatus::fromOutcome($outcome);
 
-        return new CheckoutView(CheckoutView::STATUS, [], $selected, Text::forStatus($status), $outcome === Outcome::Fulfil ? 'success' : 'info');
+        return new CheckoutView(CheckoutView::STATUS, [], $selected, Text::forStatus($status, false), $outcome === Outcome::Fulfil ? 'success' : 'info');
     }
 
     /**
@@ -392,7 +394,7 @@ final class CheckoutFlow
     private function closedInvoice(InvoiceSnapshot $invoice): ?CheckoutView
     {
         if ($invoice->status === InvoiceSnapshot::PAID) {
-            return new CheckoutView(CheckoutView::STATUS, [], null, Text::forStatus(CustomerStatus::Paid), 'success');
+            return new CheckoutView(CheckoutView::STATUS, [], null, Text::forStatus(CustomerStatus::Paid, false), 'success');
         }
         if (!$invoice->isUnpaid()) {
             return self::refused(PaymentCreationFailed::ORDER_NOT_PAYABLE, Text::forCreationFailure(new PaymentCreationFailed(PaymentCreationFailed::ORDER_NOT_PAYABLE, 'closed')));
@@ -401,7 +403,7 @@ final class CheckoutFlow
         // still applying it (the scheduled check finishes it). Never start another payment.
         $row = $this->gateway->orders()->row($invoice->id);
         if (($row['state'] ?? null) === InvoiceOrderStore::STATE_PAID) {
-            return new CheckoutView(CheckoutView::STATUS, [], null, Text::forStatus(CustomerStatus::Processing), 'info');
+            return new CheckoutView(CheckoutView::STATUS, [], null, Text::forStatus(CustomerStatus::Processing, false), 'info');
         }
 
         return null;
@@ -415,7 +417,7 @@ final class CheckoutFlow
             || $this->alerts()->displayCurrencyRefusing($currency, self::CURRENCY_REFUSAL_SECONDS) !== null;
 
         return $unsupported
-            ? self::refused(PaymentCreationFailed::UNSUPPORTED_CURRENCY, Text::unsupportedCurrency($currency))
+            ? self::refused(PaymentCreationFailed::UNSUPPORTED_CURRENCY, Text::unsupportedCurrency())
             : null;
     }
 
@@ -429,7 +431,7 @@ final class CheckoutFlow
         $this->alerts()->recordCreationFailure($e, $invoice->id, $invoice->currency);
         $reason = self::isDisplayCurrencyRefusal($e) ? PaymentCreationFailed::UNSUPPORTED_CURRENCY : $e->reason;
         if (\in_array($reason, self::STORE_LEVEL, true)) {
-            return self::refused($reason, Text::forCreationFailure(new PaymentCreationFailed($reason, 'refused'), $invoice->currency));
+            return self::refused($reason, Text::forCreationFailure(new PaymentCreationFailed($reason, 'refused'), $selected));
         }
 
         $amount = null;
@@ -454,7 +456,7 @@ final class CheckoutFlow
             $blocked[] = $selected;
         }
         $alternatives = \count($coins) > 1 && \count($blocked) < \count($coins);
-        $message = Text::forCreationFailure(new PaymentCreationFailed($reason, 'refused', null, null, $e->minimumCertain), $invoice->currency, $amount, $currency);
+        $message = Text::forCreationFailure(new PaymentCreationFailed($reason, 'refused', null, null, $e->minimumCertain), $selected, $amount, $currency);
 
         return new CheckoutView(CheckoutView::REFUSED, $alternatives ? $coins : [], $selected, $message, $reason === PaymentCreationFailed::BELOW_MINIMUM ? 'warning' : 'danger', null, false, $reason, null, null, $minimums, null, $blocked);
     }

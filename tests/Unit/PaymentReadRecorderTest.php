@@ -43,6 +43,11 @@ final class PaymentReadRecorderTest extends TestCase
         yield 'not found' => ['GET', self::BASE . self::ID, ScriptedTransport::json(404, ['ok' => false, 'error' => ['code' => 'PAYMENT_NOT_FOUND', 'message' => 'x']])];
         yield 'edge challenge' => ['GET', self::BASE . self::ID, ScriptedTransport::edgeChallenge()];
         yield 'rate limited' => ['GET', self::BASE . self::ID, ScriptedTransport::json(429, ['ok' => false])];
+        yield 'a POST to the payment path' => ['POST', self::BASE . self::ID, ScriptedTransport::json(200, ['_id' => self::ID, 'status' => 'PARTIALLY_PAID'])];
+        yield 'a PATCH to the payment path' => ['PATCH', self::BASE . self::ID, ScriptedTransport::json(200, ['_id' => self::ID, 'status' => 'PARTIALLY_PAID'])];
+        yield 'a PUT to the payment path' => ['PUT', self::BASE . self::ID, ScriptedTransport::json(200, ['_id' => self::ID, 'status' => 'PARTIALLY_PAID'])];
+        yield 'a DELETE of the payment path' => ['DELETE', self::BASE . self::ID, ScriptedTransport::json(200, ['_id' => self::ID, 'status' => 'CANCELLED'])];
+        yield 'a lower-case get' => ['get', self::BASE . self::ID, ScriptedTransport::json(200, ['_id' => self::ID, 'status' => 'PARTIALLY_PAID'])];
         yield 'a cancel' => ['POST', self::BASE . self::ID . '/cancel', ScriptedTransport::json(200, ['_id' => self::ID, 'status' => 'CANCELLED'])];
         yield 'a creation' => ['POST', 'https://sandbox.liddie.io/api/v1/payments', ScriptedTransport::json(201, ['_id' => self::ID])];
         yield 'the payment list' => ['GET', 'https://sandbox.liddie.io/api/v1/payments', ScriptedTransport::json(200, ['items' => []])];

@@ -8,18 +8,42 @@ All notable changes to Liddie for FOSSBilling are documented here. The format fo
 
 ### Changed
 
-- Bundles Liddie plugin core 91672d7. A below-minimum refusal is remembered with
-  `PublishedMinimums::rememberRefusal()`: when Liddie refuses a total as below the minimum
-  but states no usable figure in the invoice currency (for example a figure in another
-  currency), that coin is disabled for that total for 30 minutes, so the payer is told at
-  once instead of after another request. A fresh published list that shows a lower minimum
-  overrides both a stated figure and that mark at once, so a payable invoice is offered
-  again as soon as Liddie lowers a minimum.
+- Bundles Liddie plugin core 5ccd305. A below-minimum refusal is remembered with
+  `PublishedMinimums::rememberRefusal()`: a certain refusal from Liddie disables that coin
+  for that total for 30 minutes (with the figure Liddie stated in the invoice currency when
+  it is usable), so the payer is told at once instead of after another request. It yields
+  only to a published list fetched after it that shows a lower minimum or proves the total
+  meets it, a later refusal with a lower minimum, or expiry; a lying figure in the refusal
+  is never quoted or kept.
+- Every payer sentence is the core's invoice wording (`PayerContext::Invoice`): "invoice"
+  and "support" instead of "order", "the store" and "add items to your order". The paid
+  sentence is "Thank you. Your payment was received and your invoice is paid." Refusals use
+  the core sentences: "This invoice cannot be paid. Please contact support." (it was "can no
+  longer be paid" or "cannot be found"), "This payment method does not support the currency
+  of this invoice." (it named the currency: "Crypto payment is not available for invoices in
+  USD."), "This invoice total cannot be paid with this payment method."
+- While **Enable Test Mode** is on, the payment page says "Test mode: no real money is moved."
+  (core `Terms::TEST_MODE_NOTICE`) under the Liddie title.
+- The payment page hides FOSSBilling's generic card header ("Processing Payment...", "Thank
+  you for your patience.") on the card that holds the Liddie box, so the box title "Pay with
+  crypto" heads the page (README, Known limitations).
 - **Extensions > Liddie** labels a payment that cannot be found "Payment not found" (core
   term) instead of "Unknown".
 
 ### Fixed
 
+- A partial payment shown on the payment page (above **Continue to payment**) no longer says
+  "Return to the payment page to send the remaining amount": it says "Send the remaining
+  amount from the Liddie checkout page." (core `forStatus(..., onPaymentPage: true)`).
+- An invoice below the minimum with no coin chosen (every offered coin below, or no coin
+  offered at checkout) says "below the minimum to pay with crypto" instead of "for the
+  selected payment method".
+- The return of a payment started before 0.2.1 (through FOSSBilling's `ipn.php`) no longer
+  lands on the bare invoice page ("Payment methods", status Unpaid): once the return is
+  handled, the payer is sent to the Liddie payment page of the invoice, which states the
+  payment (paid, partially paid with **Continue to payment**, expired or cancelled with the
+  coins to pay again). A refused return, a webhook and a transaction reprocessed later are
+  not redirected.
 - The payer's return from the Liddie checkout reads the payment from Liddie once: the page
   reuses the core's read-back to state the payment and, for a partial payment, to show what
   was received and what remains with **Continue to payment** (the link and the invoice
