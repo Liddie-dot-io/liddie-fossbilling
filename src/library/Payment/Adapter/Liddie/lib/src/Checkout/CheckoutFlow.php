@@ -50,6 +50,9 @@ final class CheckoutFlow
     /** Open statuses in which nothing was received: the payment may be replaced. */
     private const UNFUNDED = ['AWAITING_CURRENCY', 'WAITING'];
 
+    /** Open statuses in which money already arrived: the payer continues that payment. */
+    private const FUNDED_OPEN = ['CONFIRMING', 'CONFIRMED', 'PARTIALLY_PAID', 'SENDING', 'SWEEP_QUEUED', 'SWEEPING'];
+
     /** Refusals that every other coin would get too: the picker is not offered again. */
     private const STORE_LEVEL = [
         PaymentCreationFailed::NOT_CONFIGURED,
@@ -117,7 +120,17 @@ final class CheckoutFlow
             $selected = $requestedCoin;
         }
         if (\count($coins) > 1 && $selected === null) {
-            return new CheckoutView(CheckoutView::CHOOSE, $coins, null, null, null, null, false, null, null, null, $minimums, null, $blocked);
+            // The plain invoice link carries no coin. When the invoice already has an open
+            // payment, it decides: money already arriving continues that payment (with the
+            // partial-payment notice), an unfunded one preselects its coin in the picker.
+            $open = $order !== null && $order->state->canBecomePaid() ? $this->openPayment($invoiceId, $order->latestPaymentId()) : null;
+            if ($open !== null && $open['funded'] && \in_array($open['currency'], $coins, true)) {
+                $selected = $open['currency'];
+            } else {
+                $preselect = $open !== null && \in_array($open['currency'], $coins, true) ? $open['currency'] : null;
+
+                return new CheckoutView(CheckoutView::CHOOSE, $coins, $preselect, null, null, null, false, null, null, null, $minimums, null, $blocked);
+            }
         }
 
         // Certainly below the minimum: refused here, without a Liddie request.
@@ -279,27 +292,18 @@ final class CheckoutFlow
 
     /**
      * When the reused payment already received part of the amount: what was received and
-     * what is still due, read back from Liddie (display only). Null for an unfunded payment.
+     * what is still due, read back from Liddie (display only), or the amount the webhook
+     * recorded when the read-back fails or lies. Null for a payment that received nothing.
      */
     private function partialNotice(int $invoiceId, string $paymentId, ?string $coin): ?string
     {
-        $recorded = null;
-        foreach ($this->gateway->events()->keysForInvoice($invoiceId) as $key) {
-            $prefix = 'liddie:' . $invoiceId . ':partial:' . $paymentId . ':';
-            if (str_starts_with($key, $prefix)) {
-                $amount = substr($key, \strlen($prefix));
-                if (Decimal::isPlainDecimal($amount) && ($recorded === null || Decimal::compare($amount, $recorded) > 0)) {
-                    $recorded = Decimal::normalize($amount);
-                }
-            }
-        }
-        if ($recorded === null || $coin === null) {
+        if ($coin === null) {
             return null;
         }
-        $received = $recorded;
+        $received = null;
         $due = null;
         try {
-            $payment = $this->read[$paymentId] ?? $this->gateway->api()->getPayment($paymentId);
+            $payment = $this->read[$paymentId] ??= $this->gateway->api()->getPayment($paymentId);
             $amount = Decimal::field($payment, 'amount');
             $paid = Decimal::field($payment, 'amountPaid');
             if (($payment['currency'] ?? null) === $coin && $amount !== null && $paid !== null && Decimal::isPositive($paid) && Decimal::compare($amount, $paid) > 0) {
@@ -309,8 +313,48 @@ final class CheckoutFlow
         } catch (ApiFailure $e) {
             $this->gateway->logger()->log('info', 'Checkout: could not read the partial payment back; showing the amount recorded', ['invoiceId' => $invoiceId, 'kind' => $e->kind->value]);
         }
+        if ($received === null) {
+            $prefix = 'liddie:' . $invoiceId . ':partial:' . $paymentId . ':';
+            foreach ($this->gateway->events()->keysForInvoice($invoiceId) as $key) {
+                $amount = str_starts_with($key, $prefix) ? substr($key, \strlen($prefix)) : '';
+                if (Decimal::isPlainDecimal($amount) && Decimal::isPositive($amount) && ($received === null || Decimal::compare($amount, $received) > 0)) {
+                    $received = Decimal::normalize($amount);
+                }
+            }
+        }
 
-        return Text::partiallyPaid($received, $due, $coin);
+        return $received === null ? null : Text::partiallyPaid($received, $due, $coin);
+    }
+
+    /**
+     * The latest payment of the invoice, read back, when it is still open: its coin and
+     * whether money already arrived. Null when it is closed, odd, or cannot be read (the page
+     * then shows the picker as before; nothing is ever started or cancelled here).
+     *
+     * @return array{currency: string, funded: bool}|null
+     */
+    private function openPayment(int $invoiceId, ?string $paymentId): ?array
+    {
+        if ($paymentId === null) {
+            return null;
+        }
+        try {
+            $payment = $this->read[$paymentId] ??= $this->gateway->api()->getPayment($paymentId);
+        } catch (ApiFailure $e) {
+            $this->gateway->logger()->log('info', 'Checkout: could not read the open payment back; showing the picker', ['invoiceId' => $invoiceId, 'kind' => $e->kind->value]);
+
+            return null;
+        }
+        $status = \is_string($payment['status'] ?? null) ? $payment['status'] : '';
+        $currency = \is_string($payment['currency'] ?? null) && CoinCatalogue::isKnown($payment['currency']) ? $payment['currency'] : null;
+        if ($currency === null || ($payment['_id'] ?? $paymentId) !== $paymentId) {
+            return null;
+        }
+        if (\in_array($status, self::UNFUNDED, true)) {
+            return ['currency' => $currency, 'funded' => false];
+        }
+
+        return \in_array($status, self::FUNDED_OPEN, true) ? ['currency' => $currency, 'funded' => true] : null;
     }
 
     /** $a - $b for plain decimals with $a > $b, exact. */
@@ -374,7 +418,7 @@ final class CheckoutFlow
         if ($order === null || $latest === null || !$order->state->canBecomePaid()) {
             return null;
         }
-        $payment = $this->read[$latest] = $this->gateway->api()->getPayment($latest);
+        $payment = $this->read[$latest] ??= $this->gateway->api()->getPayment($latest);
         $status = \is_string($payment['status'] ?? null) ? $payment['status'] : '';
         $currency = \is_string($payment['currency'] ?? null) && preg_match('/^[A-Z0-9_]{2,20}$/D', $payment['currency']) === 1 ? $payment['currency'] : null;
         if ($currency === null || $currency === $coin || !\in_array($status, self::UNFUNDED, true)) {

@@ -122,6 +122,54 @@ final class PaymentFlowTest extends TestCase
         self::assertSame('Part of your payment was received, but the order total is not covered yet. Return to the payment page to send the remaining amount. Received: 0.30817393 LTC. Remaining: 0.30817393 LTC.', $view->notice);
     }
 
+    /**
+     * FB-V2-02: a partially paid invoice opened from the plain invoice link (no coin in the
+     * URL) showed a fresh coin picker with no notice. It must continue the existing payment
+     * and say what was received and what remains.
+     */
+    public function testAPartiallyPaidInvoiceOpenedFromThePlainLinkContinuesItsPaymentWithTheRemainingAmount(): void
+    {
+        $gateway = $this->h->gateway(['DOGE', 'LTC', 'BTC']);
+        $gateway->orders()->attachPayment('7', Fixtures::PAYMENT);
+        $partial = Fixtures::payment('PARTIALLY_PAID', ['amount' => 0.61634786, 'amountExact' => '0.61634786', 'amountPaid' => 0.2, 'amountPaidExact' => '0.2']);
+        $this->h->script([Fixtures::ok($partial), Fixtures::ok($partial)]);
+
+        $view = (new CheckoutFlow($gateway))->view(Fixtures::INVOICE, null, $this->urls);
+
+        self::assertSame(CheckoutView::REDIRECT, $view->kind, 'No fresh picker for an invoice whose payment already received money');
+        self::assertTrue($view->resumed);
+        self::assertSame('LTC', $view->selected);
+        self::assertSame('Part of your payment was received, but the order total is not covered yet. Return to the payment page to send the remaining amount. Received: 0.2 LTC. Remaining: 0.41634786 LTC.', $view->notice);
+        self::assertNotNull($view->checkoutUrl);
+        self::assertSame([Fixtures::PAYMENT], $gateway->orders()->find('7')?->paymentIds, 'No second payment');
+        foreach ($this->h->transport->requests as $request) {
+            self::assertSame('GET', $request['method'], 'Nothing is created or cancelled');
+        }
+    }
+
+    public function testAnUnfundedOpenPaymentStillLetsThePayerPickACoinFromThePlainLink(): void
+    {
+        $gateway = $this->h->gateway(['DOGE', 'LTC']);
+        $gateway->orders()->attachPayment('7', Fixtures::PAYMENT);
+        $this->h->script([Fixtures::ok(Fixtures::payment('WAITING', ['amountPaid' => 0, 'amountPaidExact' => '0']))]);
+
+        $view = (new CheckoutFlow($gateway))->view(Fixtures::INVOICE, null, $this->urls);
+
+        self::assertSame(CheckoutView::CHOOSE, $view->kind);
+        self::assertSame('LTC', $view->selected, 'The open payment\'s coin is preselected');
+    }
+
+    public function testAPlainLinkWhoseReadBackFailsFallsBackToThePicker(): void
+    {
+        $gateway = $this->h->gateway(['DOGE', 'LTC']);
+        $gateway->orders()->attachPayment('7', Fixtures::PAYMENT);
+        $this->h->script([ScriptedTransport::edgeChallenge(), ScriptedTransport::edgeChallenge(), ScriptedTransport::edgeChallenge()]);
+
+        $view = (new CheckoutFlow($gateway))->view(Fixtures::INVOICE, null, $this->urls);
+
+        self::assertSame(CheckoutView::CHOOSE, $view->kind, 'A failed read never blocks the page');
+    }
+
     public function testAPartialPaymentWhoseReadBackLiesShowsOnlyTheRecordedAmount(): void
     {
         $gateway = $this->h->gateway(['LTC']);
