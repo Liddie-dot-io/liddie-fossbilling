@@ -4,3 +4,5 @@
 .phpunit.result.cache
 .env
 *.local.php
+.env.*
+!.env.example

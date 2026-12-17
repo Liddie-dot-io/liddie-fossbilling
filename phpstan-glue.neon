@@ -1,0 +1,26 @@
+# The FOSSBilling glue: the adapter entry point, the module and the Platform/Log bridges.
+# FOSSBilling's container, logger and models are untyped (mixed), so level max would only
+# report that; level 5 still catches unknown classes and methods, wrong argument types,
+# and dead code. The stand-ins in tests/Stubs give the FOSSBilling
+# signatures (0.8.9).
+includes:
+    - vendor/phpstan/phpstan-phpunit/extension.neon
+
+parameters:
+    level: 5
+    paths:
+        - src/library/Payment/Adapter/Liddie/Liddie.php
+        - src/library/Payment/Adapter/Liddie/lib/src/Platform
+        - src/library/Payment/Adapter/Liddie/lib/src/Log
+        - src/modules/Liddie
+        - tests/Unit/GlueTest.php
+    bootstrapFiles:
+        - src/library/Payment/Adapter/Liddie/lib/bootstrap.php
+        - tests/Stubs/fossbilling.php
+        - src/library/Payment/Adapter/Liddie/Liddie.php
+    ignoreErrors:
+        # FOSSBilling's controller idiom: reading is_admin_logged from the container runs the
+        # admin session check (it throws when nobody is logged in).
+        -
+            identifier: expr.resultUnused
+            path: src/modules/Liddie/Controller/Admin.php

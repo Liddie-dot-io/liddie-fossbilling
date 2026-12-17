@@ -32,13 +32,27 @@
     },
     "scripts": {
         "test": "phpunit --testsuite unit",
-        "test:integration": "phpunit --testsuite integration",
-        "analyse": "phpstan analyse --no-progress --memory-limit=1G"
+        "test:integration": "sh bin/integration.sh",
+        "analyse": [
+            "phpstan analyse --no-progress --memory-limit=1G",
+            "phpstan analyse -c phpstan-glue.neon --no-progress --memory-limit=1G"
+        ],
+        "lint": "php bin/lint.php",
+        "check": [
+            "@lint",
+            "@analyse",
+            "@test"
+        ]
     },
     "config": {
         "sort-packages": true,
         "platform": {
             "php": "8.2.0"
         }
+    },
+    "scripts-descriptions": {
+        "test:integration": "Runs the integration script inside the plugin-lab FOSSBilling container",
+        "lint": "php -l on every PHP file of the extension and the tests, plus the coding-standard checks",
+        "check": "lint, static analysis and unit tests (run before every release)"
     }
 }

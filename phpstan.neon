@@ -7,10 +7,14 @@ parameters:
         - src/library/Payment/Adapter/Liddie/lib/src
         - tests
     excludePaths:
-        # FOSSBilling-coupled glue (Pimple container, Box_Log, Doctrine models): covered by the
-        # integration tests inside the lab container and by the e2e scenarios, not by static analysis.
+        # FOSSBilling-coupled glue (Pimple container, Box_Log, RedBean models, all untyped):
+        # analysed at a lower level by phpstan-glue.neon, and exercised by tests/Unit/GlueTest,
+        # the integration script inside the lab container and the e2e scenarios.
         - src/library/Payment/Adapter/Liddie/lib/src/Platform
         - src/library/Payment/Adapter/Liddie/lib/src/Log
         - tests/Integration
+        - tests/Stubs
+        - tests/Unit/GlueTest.php
     bootstrapFiles:
         - src/library/Payment/Adapter/Liddie/lib/bootstrap.php
+        - tests/Stubs/fossbilling.php

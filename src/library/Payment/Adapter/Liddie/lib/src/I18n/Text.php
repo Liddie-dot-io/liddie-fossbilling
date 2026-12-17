@@ -172,8 +172,6 @@ final class Text
         if (!\function_exists('__trans')) {
             return $msgid;
         }
-        $translated = __trans($msgid);
-
-        return \is_string($translated) ? $translated : $msgid;
+        return __trans($msgid);
     }
 }
