@@ -118,6 +118,23 @@ and applies it. On these servers the FOSSBilling cron job is therefore
 required, and **Extensions > Liddie** shows a reminder. With Apache `mod_php` the answers
 reach Liddie and it retries as usual.
 
+### Web server access
+
+Only the images of `library/Payment/Adapter/Liddie/` (the gateway logo and the coin icons)
+need to be reachable over HTTP. The extension ships a `.htaccess` there that refuses
+everything else, including the bundled core manifest (`liddie-core/manifest.json`), on
+Apache. nginx ignores `.htaccess`; add this to the FOSSBilling `server` block:
+
+```nginx
+location ^~ /library/Payment/Adapter/Liddie/ {
+    location ~* \.svg$ { try_files $uri =404; }
+    return 404;
+}
+```
+
+Check it: `curl -I https://your-site/library/Payment/Adapter/Liddie/liddie-core/manifest.json`
+must not answer 200.
+
 ## Verify the installation
 
 1. Test mode on, sandbox key and secret saved, **Test connection** says "Connected" with

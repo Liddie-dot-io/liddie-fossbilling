@@ -1,0 +1,10 @@
+# Liddie for FOSSBilling: only the images of this folder (the gateway logo and the coin
+# icons) are served over HTTP. The PHP files run through FOSSBilling, never by URL, and
+# the bundled core manifest, docs and licenses are not served. On nginx, see the README
+# section "Web server access".
+<IfModule mod_authz_core.c>
+    Require all denied
+    <FilesMatch "\.svg$">
+        Require all granted
+    </FilesMatch>
+</IfModule>
