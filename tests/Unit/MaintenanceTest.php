@@ -107,14 +107,24 @@ final class MaintenanceTest extends TestCase
         self::assertSame([], (new Dashboard($this->h->db))->invoiceStatuses([]));
     }
 
-    public function testDashboardNamesTheOfferedCurrenciesWithTheirPublishedMinimum(): void
+    public function testDashboardNamesTheOfferedCoinsWithTheMinimumInTheStoreCurrencyWhenKnown(): void
     {
-        $offered = Dashboard::offeredCurrencies(['LTC', 'USDT_TRC20', 'XRP'], ['LTC' => '5', 'USDT_TRC20' => '25']);
+        $this->h->seedMinimums(['LTC' => '5', 'USDT_TRC20' => '25']);
+        $minimums = $this->h->gateway()->minimums();
 
         self::assertSame([
-            ['code' => 'LTC', 'name' => 'Litecoin (LTC)', 'minimum' => '5.00 USD'],
-            ['code' => 'USDT_TRC20', 'name' => 'Tether USD (USDT) on TRON (TRC-20)', 'minimum' => '25.00 USD'],
-            ['code' => 'XRP', 'name' => 'XRP (XRP) on XRP Ledger', 'minimum' => null],
-        ], $offered);
+            ['code' => 'LTC', 'name' => 'LTC (Litecoin)', 'minimum' => 'Minimum 5.00 USD'],
+            ['code' => 'USDT_TRC20', 'name' => 'USDT (Tron)', 'minimum' => 'Minimum 25.00 USD'],
+            ['code' => 'XRP', 'name' => 'XRP (XRP Ledger)', 'minimum' => null],
+        ], Dashboard::offeredCurrencies(['LTC', 'USDT_TRC20', 'XRP'], $minimums, 'USD'));
+
+        // A EUR store: the published USD figure until Liddie stated a EUR one, then EUR for every coin.
+        self::assertSame('Minimum 25.00 USD', Dashboard::offeredCurrencies(['USDT_TRC20'], $minimums, 'EUR')[0]['minimum']);
+        $minimums->learn(new \LiddieFOSSBilling\Vendor\Liddie\PluginCore\Service\PaymentCreationFailed('below_minimum', 'x', null, '5', true, '4.6', 'EUR'), 'LTC');
+        self::assertSame([
+            ['code' => 'LTC', 'name' => 'LTC (Litecoin)', 'minimum' => 'Minimum 4.60 EUR'],
+            ['code' => 'USDT_TRC20', 'name' => 'USDT (Tron)', 'minimum' => 'Minimum 23.00 EUR'],
+        ], Dashboard::offeredCurrencies(['LTC', 'USDT_TRC20'], $minimums, 'EUR'));
+        self::assertSame([['code' => 'LTC', 'name' => 'LTC (Litecoin)', 'minimum' => null]], Dashboard::offeredCurrencies(['LTC'], null, 'EUR'));
     }
 }

@@ -202,8 +202,8 @@ class Service implements InjectionAwareInterface
         if ($primary !== null) {
             $config = \LiddieFOSSBilling\Config\GatewayConfig::fromArray($primary['config']);
             $configured = $config->isComplete();
-            $published = $configured ? FossFactory::gateway($di, $primary['config'])->minimums()->published() : [];
-            $offered = Dashboard::offeredCurrencies($config->payCurrencies, $published);
+            $minimums = $configured ? FossFactory::gateway($di, $primary['config'])->minimums() : null;
+            $offered = Dashboard::offeredCurrencies($config->payCurrencies, $minimums, $this->storeCurrency((int) $primary['id']));
             $environment = $config->environment->value;
         }
         $recent = $dashboard->recent();
@@ -278,6 +278,23 @@ class Service implements InjectionAwareInterface
         }
 
         return FossFactory::gateway($di, $primary['config']);
+    }
+
+    /**
+     * The invoice currency the admin minimums are shown in: the only currency the Liddie gateway
+     * accepts when it accepts exactly one, else the store's default currency.
+     */
+    private function storeCurrency(int $gatewayId): string
+    {
+        $db = FossFactory::database($this->requireDi());
+        $accepted = json_decode((string) ($db->fetchRow('SELECT accepted_currencies FROM pay_gateway WHERE id = ?', [$gatewayId])['accepted_currencies'] ?? ''), true);
+        if (\is_array($accepted) && \count($accepted) === 1 && \is_string($accepted[0] ?? null) && preg_match('/^[A-Za-z]{3}$/D', $accepted[0]) === 1) {
+            return strtoupper($accepted[0]);
+        }
+        $row = $db->fetchRow('SELECT code FROM currency WHERE is_default = 1 ORDER BY id ASC LIMIT 1');
+        $code = \is_string($row['code'] ?? null) ? strtoupper($row['code']) : '';
+
+        return preg_match('/^[A-Z]{3}$/D', $code) === 1 ? $code : 'USD';
     }
 
     private function requireDi(): \Pimple\Container

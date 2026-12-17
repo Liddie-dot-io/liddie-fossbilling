@@ -133,14 +133,14 @@
                         </div>
                     </div>
                     <div class="datagrid-item liddie-currencies">
-                        <div class="datagrid-title">{{ 'Currencies offered'|trans }}</div>
+                        <div class="datagrid-title">{{ 'Coins offered'|trans }}</div>
                         <div class="datagrid-content">
                             {% if gw.currencies is empty %}
                                 {{ 'Chosen on the Liddie checkout page'|trans }}
                             {% else %}
                                 <ul class="list-unstyled mb-0 liddie-currency-list">
                                     {% for coin in gw.currencies %}
-                                        <li>{{ coin.name }}{% if coin.minimum %} <span class="text-secondary">{{ 'minimum :amount'|trans({':amount': coin.minimum}) }}</span>{% endif %}</li>
+                                        <li>{{ coin.name }}{% if coin.minimum %} <span class="text-secondary">{{ coin.minimum }}</span>{% endif %}</li>
                                     {% endfor %}
                                 </ul>
                             {% endif %}

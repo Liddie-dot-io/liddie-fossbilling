@@ -15,11 +15,12 @@ use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Service\PaymentCreationFailed;
 final class CheckoutRenderer
 {
     /**
-     * @param string $assetBaseUrl Public URL of the adapter's assets directory, with a trailing slash.
+     * @param string $adapterBaseUrl Public URL of the adapter directory (library/Payment/Adapter/Liddie/), with a trailing slash.
+     *     Logos are under assets/, coin icons under the core icon set liddie-core/assets/coins/.
      * @param string $pickerAction URL of the FOSSBilling payment page for this invoice and gateway.
      */
     public function __construct(
-        private readonly string $assetBaseUrl,
+        private readonly string $adapterBaseUrl,
         private readonly string $pickerAction,
         private readonly string $invoiceTotal,
         private readonly string $invoiceCurrency,
@@ -34,8 +35,8 @@ final class CheckoutRenderer
             . '>';
         $html .= self::style();
         $html .= '<div class="liddie-head">'
-            . '<img class="liddie-logo liddie-logo-light" src="' . self::e($this->assetBaseUrl . 'liddie.svg') . '" alt="Liddie" height="22">'
-            . '<img class="liddie-logo liddie-logo-dark" src="' . self::e($this->assetBaseUrl . 'liddie-dark.svg') . '" alt="Liddie" height="22">'
+            . '<img class="liddie-logo liddie-logo-light" src="' . self::e($this->adapterBaseUrl . 'assets/liddie.svg') . '" alt="Liddie" height="22">'
+            . '<img class="liddie-logo liddie-logo-dark" src="' . self::e($this->adapterBaseUrl . 'assets/liddie-dark.svg') . '" alt="Liddie" height="22">'
             . '<h2 class="liddie-head-title">' . self::e(Text::checkout('title')) . '</h2>'
             . '</div>';
         $html .= '<div class="liddie-total"><span>' . self::e(Text::checkout('invoice_total')) . '</span><strong>'
@@ -66,13 +67,12 @@ final class CheckoutRenderer
             . '<fieldset><legend class="liddie-sr">' . self::e(Text::checkout('choose')) . '</legend><div class="liddie-coins">';
         $first = null;
         foreach ($view->coins as $ticker) {
-            if ($first === null && isset(CoinCatalogue::COINS[$ticker]) && !$view->isBlocked($ticker)) {
+            if ($first === null && CoinCatalogue::isKnown($ticker) && !$view->isBlocked($ticker)) {
                 $first = $ticker;
             }
         }
         foreach ($view->coins as $ticker) {
-            $coin = CoinCatalogue::COINS[$ticker] ?? null;
-            if ($coin === null) {
+            if (!CoinCatalogue::isKnown($ticker)) {
                 continue;
             }
             $id = 'liddie-coin-' . strtolower($ticker);
@@ -80,16 +80,15 @@ final class CheckoutRenderer
             // The coin picked (unless it was just refused), else the first coin that can be paid.
             $target = $view->selected !== null && !$view->isBlocked($view->selected) ? $view->selected : $first;
             $checked = !$disabled && $ticker === $target;
-            $minimum = $view->minimums[$ticker] ?? null;
-            $minimumText = $minimum !== null && $minimum->shows() && $minimum->minimum !== null ? Text::tileMinimum($minimum->minimum) : null;
+            $minimumText = $this->tileNote($view, $ticker, $disabled);
+            $fullName = CoinCatalogue::fullName($ticker);
             $html .= '<input class="liddie-coin-input" type="radio" name="currency" id="' . self::e($id) . '" value="' . self::e($ticker) . '"'
                 . ($checked ? ' checked' : '') . ($disabled ? ' disabled' : '')
                 . ($minimumText !== null ? ' aria-describedby="' . self::e($id . '-min') . '"' : '') . '>'
                 . '<label class="liddie-coin" for="' . self::e($id) . '">'
-                . '<img src="' . self::e($this->assetBaseUrl . 'coins/' . $coin['icon'] . '.svg') . '" alt="" width="28" height="28">'
-                . '<span class="liddie-coin-text"><span class="liddie-coin-name">' . self::e(CoinCatalogue::symbol($ticker)) . '</span>'
-                . '<span class="liddie-coin-full">' . self::e($coin['name']) . '</span>'
-                . (CoinCatalogue::showsNetwork($ticker) ? '<span class="liddie-coin-network">' . self::e($coin['network']) . '</span>' : '')
+                . $this->coinIcon($ticker, 28)
+                . '<span class="liddie-coin-text"><span class="liddie-coin-name">' . self::e(CoinCatalogue::label($ticker)) . '</span>'
+                . ($fullName !== null ? '<span class="liddie-coin-full">' . self::e($fullName) . '</span>' : '')
                 . ($minimumText !== null ? '<span class="liddie-coin-min' . ($disabled ? ' liddie-coin-min-below' : '') . '" id="' . self::e($id . '-min') . '">' . self::e($minimumText) . '</span>' : '')
                 . '</span>'
                 . '</label>';
@@ -100,6 +99,35 @@ final class CheckoutRenderer
             . '</form>';
 
         return $html;
+    }
+
+    /**
+     * The line under a coin: its minimum ("Minimum 23.00 EUR", in the invoice currency) when the
+     * total is below or close to it; "Unavailable" for a coin that cannot be picked and has no
+     * figure to explain it; nothing otherwise.
+     */
+    private function tileNote(CheckoutView $view, string $ticker, bool $disabled): ?string
+    {
+        $hint = $view->minimums[$ticker] ?? null;
+        if ($hint !== null && $hint->amount !== null && ($disabled || $hint->showsLine())) {
+            $line = Text::minimumLine($hint->amount, $hint->currency);
+            if ($line !== null) {
+                return $line;
+            }
+        }
+
+        return $disabled ? Text::coinUnavailable() : null;
+    }
+
+    /** The coin icon from the core icon set; nothing for a ticker without one. */
+    private function coinIcon(string $ticker, int $size): string
+    {
+        $file = CoinCatalogue::icon($ticker);
+        if ($file === null || preg_match('/^[a-z0-9_-]{1,32}\.svg$/D', $file) !== 1) {
+            return '';
+        }
+
+        return '<img src="' . self::e($this->adapterBaseUrl . 'liddie-core/assets/coins/' . $file) . '" alt="" width="' . $size . '" height="' . $size . '">';
     }
 
     /**
@@ -137,10 +165,9 @@ final class CheckoutRenderer
             $html .= '<div class="alert alert-warning liddie-message liddie-notice" role="status">' . self::e($view->notice) . '</div>';
         }
         $html .= '<p class="liddie-intro">' . self::e($view->resumed ? Text::checkout('resume') : (\count($view->coins) === 0 ? Text::checkout('intro_hosted') : Text::checkout('redirecting'))) . '</p>';
-        if ($view->selected !== null && isset(CoinCatalogue::COINS[$view->selected])) {
-            $coin = CoinCatalogue::COINS[$view->selected];
-            $html .= '<div class="liddie-selected"><img src="' . self::e($this->assetBaseUrl . 'coins/' . $coin['icon'] . '.svg') . '" alt="" width="24" height="24">'
-                . '<span>' . self::e(CoinCatalogue::description($view->selected)) . '</span></div>';
+        if ($view->selected !== null && CoinCatalogue::isKnown($view->selected)) {
+            $html .= '<div class="liddie-selected">' . $this->coinIcon($view->selected, 24)
+                . '<span>' . self::e(CoinCatalogue::label($view->selected)) . '</span></div>';
         }
         $html .= '<p class="liddie-hint">' . self::e(Text::checkout('network_fee')) . '</p>'
             . '<div class="liddie-actions"><a class="btn btn-primary liddie-continue" rel="noopener noreferrer" href="' . self::e($url) . '">' . self::e(Text::checkout('continue')) . '</a>';
@@ -181,7 +208,6 @@ final class CheckoutRenderer
             . '.liddie-coin-text{display:flex;flex-direction:column;line-height:1.2;min-width:0}'
             . '.liddie-coin-name{font-weight:600}'
             . '.liddie-coin-full{font-size:.85rem;color:var(--bs-secondary-color,#6c757d);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}'
-            . '.liddie-coin-network{font-size:.8rem;color:var(--bs-secondary-color,#6c757d)}'
             . '.liddie-coin-min{font-size:.8rem;color:var(--bs-secondary-color,#6c757d)}'
             . '.liddie-coin-min-below{color:var(--bs-body-color,#212529);font-weight:600}'
             . '.liddie-actions{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem}'

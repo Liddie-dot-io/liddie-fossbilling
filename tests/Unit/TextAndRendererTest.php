@@ -5,13 +5,12 @@ declare(strict_types=1);
 namespace LiddieFOSSBilling\Tests\Unit;
 
 use LiddieFOSSBilling\Checkout\CheckoutRenderer;
-use LiddieFOSSBilling\Checkout\CodedMinimum;
-use LiddieFOSSBilling\Checkout\MinimumStatus;
 use LiddieFOSSBilling\Checkout\CheckoutView;
 use LiddieFOSSBilling\Checkout\CoinCatalogue;
 use LiddieFOSSBilling\I18n\Text;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Domain\CustomerStatus;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Service\MinimumCheck;
+use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Service\MinimumHint;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Service\PaymentCreationFailed;
 use PHPUnit\Framework\TestCase;
 
@@ -30,7 +29,7 @@ final class TextAndRendererTest extends TestCase
         'something-new',
     ];
 
-    public function testPayerTextsAreInvoiceWordingWithoutOrderOrStoreTerms(): void
+    public function testPayerTextsArePlainAsciiAndCarryNoInternals(): void
     {
         $texts = [];
         foreach (self::REASONS as $reason) {
@@ -38,30 +37,27 @@ final class TextAndRendererTest extends TestCase
         }
         foreach (CustomerStatus::cases() as $status) {
             $texts[] = Text::forStatus($status);
+            $texts[] = Text::statusLabel($status);
         }
-        $texts[] = Text::belowMinimum(null);
-        $texts[] = Text::belowMinimum(null, 'LTC', true, false);
-        $texts[] = Text::allBelowMinimum(null);
+        $texts[] = Text::belowMinimum(null, null);
+        $texts[] = Text::belowMinimum('4.6', 'EUR', false);
         foreach ($texts as $text) {
             self::assertMatchesRegularExpression('/^[\x20-\x7E]+$/D', $text);
             self::assertStringNotContainsString('internal detail', $text);
-            self::assertDoesNotMatchRegularExpression('/\border\b|\bstore\b|add items/i', $text, $text);
         }
-        self::assertSame('Thank you. Your payment was received and this invoice is paid.', Text::forStatus(CustomerStatus::Paid));
         self::assertSame('This invoice can no longer be paid. Please contact support.', Text::forCreationFailure(new PaymentCreationFailed(PaymentCreationFailed::ORDER_NOT_PAYABLE, 'x')));
     }
 
-    public function testBelowMinimumQuotesTheFigureAndTheCoinInTheInvoiceCurrency(): void
+    public function testBelowMinimumQuotesTheFigureInTheInvoiceCurrencyOnly(): void
     {
-        $eur = CodedMinimum::of(4.6, 'EUR');
-        self::assertNotNull($eur);
-
-        self::assertSame('The minimum payment for LTC is 4.60 EUR, which is more than this invoice total. Choose another currency.', Text::belowMinimum($eur, 'LTC', true));
-        self::assertSame('The minimum payment for USDT on TRON (TRC-20) is 4.60 EUR, which is more than this invoice total. Please choose another payment method.', Text::belowMinimum($eur, 'USDT_TRC20', false));
-        self::assertSame('This invoice total is below the minimum payment for this payment method (4.60 EUR). Please choose another payment method.', Text::belowMinimum($eur));
-        self::assertSame('This invoice total is below the minimum payment for LTC. Choose another currency.', Text::belowMinimum(null, 'LTC', true));
-        self::assertSame('This invoice total may be below the minimum payment for the selected currency (minimum 4.60 EUR). Choose another currency.', Text::belowMinimum($eur, 'LTC', true, false));
-        self::assertSame('This invoice total is below the minimum payment of every currency offered (the lowest is 4.60 EUR). Please choose another payment method.', Text::allBelowMinimum($eur));
+        self::assertSame('This amount is below the minimum for the selected payment method (minimum 4.60 EUR). Choose another payment method or add items to your order.', Text::belowMinimum('4.6', 'EUR'));
+        self::assertSame('This amount is below the minimum for the selected payment method (minimum 23.00 EUR). Choose another payment method or add items to your order.', Text::belowMinimum('22.991', 'EUR'), 'A minimum is never shown lower than it is');
+        self::assertSame('This amount is below the minimum for the selected payment method. Choose another payment method or add items to your order.', Text::belowMinimum(null, 'EUR'));
+        self::assertSame('This amount is below the minimum for the selected payment method. Choose another payment method or add items to your order.', Text::belowMinimum('-1', 'EUR'));
+        self::assertSame('This amount is below the minimum for the selected payment method. Choose another payment method or add items to your order.', Text::belowMinimum('5', '<b>'));
+        self::assertSame('This amount may be below the minimum for the selected payment method. Choose another payment method or add items to your order.', Text::belowMinimum('4.6', 'EUR', false));
+        self::assertSame('Minimum 23.00 EUR', Text::minimumLine('23', 'EUR'));
+        self::assertNull(Text::minimumLine('0', 'EUR'));
     }
 
     public function testUnsupportedCurrencyNamesTheInvoiceCurrencyOnlyWhenItIsAPlainCode(): void
@@ -98,7 +94,7 @@ final class TextAndRendererTest extends TestCase
     public function testRefusalShowsTheMessageAndDisablesTheRefusedCoin(): void
     {
         $renderer = new CheckoutRenderer('https://b.example/a/', 'https://b.example/p', '3.00', 'USD', true);
-        $message = Text::belowMinimum(CodedMinimum::of('25', 'USD'), 'USDT_TRC20', true);
+        $message = Text::belowMinimum('25', 'USD');
 
         $html = $renderer->render(new CheckoutView(CheckoutView::REFUSED, ['USDT_TRC20', 'LTC'], 'USDT_TRC20', $message, 'warning', null, false, PaymentCreationFailed::BELOW_MINIMUM, null, null, [], null, ['USDT_TRC20']));
 
@@ -112,7 +108,7 @@ final class TextAndRendererTest extends TestCase
     {
         $renderer = new CheckoutRenderer('https://b.example/a/', 'https://b.example/p', '3.00', 'USD', true);
 
-        $html = $renderer->render(new CheckoutView(CheckoutView::REFUSED, ['LTC'], 'LTC', Text::belowMinimum(CodedMinimum::of('25', 'USD')), 'warning', null, false, PaymentCreationFailed::BELOW_MINIMUM));
+        $html = $renderer->render(new CheckoutView(CheckoutView::REFUSED, ['LTC'], 'LTC', Text::belowMinimum('25', 'USD'), 'warning', null, false, PaymentCreationFailed::BELOW_MINIMUM));
         $odd = $renderer->render(new CheckoutView(CheckoutView::REFUSED, ['LTC'], 'LTC', 'x', 'warning', null, false, '"><script>'));
 
         self::assertStringContainsString('data-liddie-status="refused" data-liddie-reason="below_minimum"', $html);
@@ -168,32 +164,37 @@ final class TextAndRendererTest extends TestCase
     {
         $renderer = new CheckoutRenderer('https://b.example/a/', 'https://b.example/p', '10.00', 'EUR', true);
         $minimums = [
-            'BTC' => new MinimumStatus(MinimumCheck::BELOW, CodedMinimum::of('23', 'EUR')),
-            'ETH' => new MinimumStatus(MinimumCheck::UNCERTAIN, CodedMinimum::of('10', 'USD')),
-            'LTC' => new MinimumStatus(MinimumCheck::MET, CodedMinimum::of('5', 'USD')),
+            'BTC' => new MinimumHint('BTC', MinimumCheck::BELOW, '23.00', 'EUR', 'Minimum 23.00 EUR'),
+            'ETH' => new MinimumHint('ETH', MinimumCheck::UNCERTAIN, '9.20', 'EUR', 'Minimum 9.20 EUR'),
+            'LTC' => new MinimumHint('LTC', MinimumCheck::MET, '4.60', 'EUR', 'Minimum 4.60 EUR'),
+            'USDT_TRC20' => new MinimumHint('USDT_TRC20', MinimumCheck::BELOW, null, 'EUR', null),
         ];
 
-        $html = $renderer->render(new CheckoutView(CheckoutView::CHOOSE, ['BTC', 'ETH', 'LTC'], null, null, null, null, false, null, null, null, $minimums, null, ['BTC']));
+        $html = $renderer->render(new CheckoutView(CheckoutView::CHOOSE, ['BTC', 'ETH', 'LTC', 'USDT_TRC20'], null, null, null, null, false, null, null, null, $minimums, null, ['BTC', 'USDT_TRC20']));
 
         self::assertMatchesRegularExpression('/value="BTC" disabled aria-describedby="liddie-coin-btc-min"/', $html);
         self::assertStringContainsString('>Minimum 23.00 EUR<', $html);
-        self::assertStringContainsString('>Minimum 10.00 USD<', $html, 'An uncertain minimum is shown');
-        self::assertStringNotContainsString('Minimum 5.00 USD', $html, 'A met minimum is not shown');
+        self::assertStringContainsString('>Minimum 9.20 EUR<', $html, 'A minimum close to the total is shown');
+        self::assertStringNotContainsString('Minimum 4.60 EUR', $html, 'A met minimum is not shown');
+        self::assertMatchesRegularExpression('/id="liddie-coin-usdt_trc20-min">Unavailable</', $html, 'A disabled coin without a figure says why it cannot be picked');
         self::assertMatchesRegularExpression('/value="ETH" checked/', $html, 'The first coin that can be paid is preselected');
         self::assertDoesNotMatchRegularExpression('/value="(ETH|LTC)"[^>]*disabled/', $html);
     }
 
-    public function testATileNamesTheNetworkOnlyWhenItAddsInformation(): void
+    public function testTilesUseTheCoreCoinNamesAndIcons(): void
     {
-        $renderer = new CheckoutRenderer('https://b.example/a/', 'https://b.example/p', '49.90', 'EUR', true);
+        $renderer = new CheckoutRenderer('https://b.example/lib/Liddie/', 'https://b.example/p', '49.90', 'EUR', true);
 
-        $html = $renderer->render(new CheckoutView(CheckoutView::CHOOSE, ['LTC', 'USDT_POLYGON']));
+        $html = $renderer->render(new CheckoutView(CheckoutView::CHOOSE, ['LTC', 'USDT_TRC20', 'ETH_BASE']));
 
-        self::assertStringNotContainsString('<span class="liddie-coin-network">Litecoin</span>', $html);
-        self::assertStringContainsString('<span class="liddie-coin-network">Polygon</span>', $html);
-        self::assertSame('Litecoin (LTC)', CoinCatalogue::description('LTC'));
-        self::assertSame('Tether USD (USDT) on TRON (TRC-20)', CoinCatalogue::description('USDT_TRC20'));
-        self::assertSame('USDT on Polygon', CoinCatalogue::label('USDT_POLYGON'));
+        self::assertStringContainsString('<span class="liddie-coin-name">LTC (Litecoin)</span>', $html);
+        self::assertStringContainsString('<span class="liddie-coin-name">USDT (Tron)</span><span class="liddie-coin-full">Tether USD</span>', $html);
+        self::assertStringContainsString('<span class="liddie-coin-name">ETH (Base)</span>', $html);
+        self::assertStringNotContainsString('<span class="liddie-coin-full">Litecoin</span>', $html, 'No line that only repeats the network');
+        self::assertStringContainsString('src="https://b.example/lib/Liddie/liddie-core/assets/coins/ltc.svg"', $html);
+        self::assertStringContainsString('src="https://b.example/lib/Liddie/liddie-core/assets/coins/base.svg"', $html);
+        self::assertStringContainsString('src="https://b.example/lib/Liddie/assets/liddie.svg"', $html);
+        self::assertSame('USDT (Polygon)', CoinCatalogue::label('USDT_POLYGON'));
     }
 
     public function testANoticeIsShownAndStopsTheAutomaticRedirect(): void
@@ -204,7 +205,7 @@ final class TextAndRendererTest extends TestCase
 
         self::assertStringContainsString('Do not send funds to the address of the previous payment.', $html);
         self::assertStringNotContainsString('<script>', $html);
-        self::assertStringContainsString('Litecoin (LTC)', $html);
+        self::assertStringContainsString('LTC (Litecoin)', $html);
     }
 
     public function testAPaidStatusShowsNoPickerAndNoPaymentLink(): void
@@ -218,14 +219,25 @@ final class TextAndRendererTest extends TestCase
         self::assertStringNotContainsString('liddie-continue', $html);
     }
 
-    public function testCoinCatalogueCoversEveryTickerWithAnIcon(): void
+    public function testEveryTickerHasACoreNameAndAnIconInTheBundledCoreIconSet(): void
     {
-        $assets = \dirname(__DIR__, 2) . '/src/library/Payment/Adapter/Liddie/assets/coins/';
-        foreach (CoinCatalogue::COINS as $ticker => $coin) {
-            self::assertFileExists($assets . $coin['icon'] . '.svg', $ticker);
+        $icons = \dirname(__DIR__, 2) . '/src/library/Payment/Adapter/Liddie/liddie-core/assets/coins/';
+        foreach (CoinCatalogue::tickers() as $ticker) {
+            $icon = CoinCatalogue::icon($ticker);
+            self::assertNotNull($icon, $ticker);
+            self::assertFileExists($icons . $icon, $ticker);
             self::assertTrue(CoinCatalogue::isKnown($ticker));
         }
         self::assertFalse(CoinCatalogue::isKnown('ltc'));
         self::assertCount(23, CoinCatalogue::options(), 'Every Liddie ticker can be offered');
+        self::assertDirectoryDoesNotExist(\dirname(__DIR__, 2) . '/src/library/Payment/Adapter/Liddie/assets/coins', 'No local copy of the coin icons');
+    }
+
+    public function testTheLitecoinIconIsTheOfficialBlueNotTheOldGrey(): void
+    {
+        $svg = (string) file_get_contents(\dirname(__DIR__, 2) . '/src/library/Payment/Adapter/Liddie/liddie-core/assets/coins/ltc.svg');
+
+        self::assertStringContainsStringIgnoringCase('#345D9D', $svg);
+        self::assertStringNotContainsStringIgnoringCase('#BFBBBB', $svg);
     }
 }

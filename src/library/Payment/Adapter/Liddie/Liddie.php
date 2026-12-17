@@ -119,8 +119,8 @@ class Payment_Adapter_Liddie implements FOSSBilling\InjectionAwareInterface
                 ],
                 GatewayConfig::FIELD_PAY_CURRENCIES => [
                     'multiselect', [
-                        'label' => __trans('Currencies offered at checkout'),
-                        'description' => __trans('The payer picks one of these before paying. Select none to let the payer choose on the Liddie checkout page. Each currency has a minimum payment amount; the Liddie page under Extensions lists it next to each selected currency.'),
+                        'label' => __trans('Coins offered at checkout'),
+                        'description' => __trans('The payer picks one of these coins before paying. Select none to let the payer choose on the Liddie checkout page. Each coin has a minimum payment amount; the Liddie page under Extensions lists it next to each selected coin.'),
                         'multiOptions' => CoinCatalogue::options(),
                     ],
                 ],
@@ -157,7 +157,7 @@ class Payment_Adapter_Liddie implements FOSSBilling\InjectionAwareInterface
         }
 
         $renderer = new CheckoutRenderer(
-            rtrim($this->di()['tools']->url('/library/Payment/Adapter/Liddie/assets'), '/') . '/',
+            rtrim($this->di()['tools']->url('/library/Payment/Adapter/Liddie'), '/') . '/',
             $this->di()['url']->link('invoice/banklink/' . $invoice->hash . '/' . (int) ($this->config['gateway_id'] ?? 0)),
             $invoice->total,
             $invoice->currency,
@@ -255,7 +255,7 @@ class Payment_Adapter_Liddie implements FOSSBilling\InjectionAwareInterface
 
     private static function adminDescription(): string
     {
-        $intro = htmlspecialchars(__trans('Accept cryptocurrency payments with Liddie. The payer picks a currency, pays on the secure Liddie checkout page, and the invoice is marked as paid once the payment is read back from Liddie and verified.'), ENT_QUOTES, 'UTF-8');
+        $intro = htmlspecialchars(__trans('Accept crypto payments with Liddie. The payer picks a coin, pays on the secure Liddie checkout page, and the invoice is marked as paid once the payment is read back from Liddie and verified.'), ENT_QUOTES, 'UTF-8');
         $setup = htmlspecialchars(__trans('In the Liddie dashboard, create a webhook that points to the IPN Callback URL shown on this page, then paste the API key and the webhook signing secret below. Use the Liddie page under Extensions to test the connection.'), ENT_QUOTES, 'UTF-8');
 
         return '<p>' . $intro . '</p><p class="mb-0">' . $setup . '</p>';

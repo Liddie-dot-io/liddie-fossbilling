@@ -13,6 +13,7 @@ use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Api\ApiFailure;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Domain\CheckoutUrls;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Domain\CustomerStatus;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Domain\Outcome;
+use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Service\MinimumHint;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Service\PaymentCreationFailed;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Service\PaymentCreator;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Support\Decimal;
@@ -25,9 +26,10 @@ use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Support\Decimal;
  *   be paid. Neither ever shows the coin picker or starts a payment.
  * - An invoice currency Liddie cannot take (not USD or EUR, or not the account's display
  *   currency as Liddie stated it in a recent refusal) is refused with a clear text, no picker.
- * - Each coin is compared with its minimum payment (Minimums: the published list, cached,
- *   and the exact figure of recent coded refusals). A coin certainly below its minimum is
- *   disabled and shows the minimum; when every coin is below, the payer is told so.
+ * - Each coin is compared with its minimum by the core prefetch (PublishedMinimums: one public
+ *   read of the published list, cached, and the figures Liddie stated in its own refusals),
+ *   always in the invoice currency. A coin certainly below its minimum is disabled before the
+ *   click and shows "Minimum <amount> <currency>"; when every coin is below, the payer is told so.
  *
  * Then:
  * - The merchant offers several coins: the payer picks one first (a GET form back to the
@@ -39,7 +41,8 @@ use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Support\Decimal;
  *   which carries a token bound to the invoice, the open payment and the new coin, cancels
  *   the open payment. A plain GET (a prefetcher, a forwarded link) never cancels anything.
  * - A refusal is shown as a clear, safe message; a below-minimum refusal quotes the minimum
- *   Liddie stated and leaves the other coins to pick. A refusal caused by the store's setup
+ *   Liddie stated in the invoice currency (never a USD figure on a EUR invoice), teaches the
+ *   prefetch, and leaves the other coins to pick. A refusal caused by the store's setup
  *   (display currency, key) is also recorded for the admin page.
  */
 final class CheckoutFlow
@@ -98,14 +101,13 @@ final class CheckoutFlow
         // With a payment already attached, the payer may be resuming it: the minimums are only
         // shown, never enforced locally (Liddie decides; a funded payment is never blocked).
         $enforce = $paymentIdsBefore === [];
-        $minimums = [];
-        foreach ($coins as $coin) {
-            $minimums[$coin] = $this->gateway->minimums()->forCoin($coin, $invoice->currency, $invoice->total);
-        }
-        $blocked = $enforce ? array_values(array_filter($coins, static fn (string $c): bool => $minimums[$c]->isBelow())) : [];
+        $minimums = $this->minimumHints($coins, $invoice);
+        $blocked = $enforce ? array_values(array_filter($coins, static fn (string $c): bool => $minimums[$c]->isDisabled())) : [];
 
         if (\count($coins) > 1 && \count($blocked) === \count($coins)) {
-            return self::refused(PaymentCreationFailed::BELOW_MINIMUM, Text::allBelowMinimum(self::lowest($minimums)), 'warning');
+            [$amount, $currency] = self::lowest($minimums);
+
+            return self::refused(PaymentCreationFailed::BELOW_MINIMUM, Text::belowMinimum($amount, $currency), 'warning');
         }
 
         $selected = null;
@@ -119,13 +121,14 @@ final class CheckoutFlow
         }
 
         // Certainly below the minimum: refused here, without a Liddie request.
-        $local = $selected !== null ? ($minimums[$selected] ?? MinimumStatus::unknown()) : ($enforce ? $this->gateway->minimums()->forAnyCoin($invoice->currency, $invoice->total) : MinimumStatus::unknown());
-        if ($enforce && $local->isBelow()) {
+        $local = $selected !== null ? ($minimums[$selected] ?? null) : ($enforce ? $this->gateway->minimums()->assess(null, $invoice->currency, $invoice->total) : null);
+        if ($enforce && $local !== null && $local->isDisabled()) {
             $this->gateway->logger()->log('info', 'Checkout: the invoice total is below the minimum payment; no payment was requested', ['invoiceId' => $invoiceId, 'payCurrency' => $selected ?? 'any']);
             $alternatives = \count($coins) > 1;
 
-            return new CheckoutView(CheckoutView::REFUSED, $alternatives ? $coins : [], $selected, Text::belowMinimum($local->minimum, $selected, $alternatives), 'warning', null, false, PaymentCreationFailed::BELOW_MINIMUM, null, null, $minimums, null, $blocked);
+            return new CheckoutView(CheckoutView::REFUSED, $alternatives ? $coins : [], $selected, Text::belowMinimum($local->amount, $local->currency), 'warning', null, false, PaymentCreationFailed::BELOW_MINIMUM, null, null, $minimums, null, $blocked);
         }
+
 
         try {
             if ($selected !== null && \count($coins) > 1) {
@@ -141,7 +144,7 @@ final class CheckoutFlow
             }
             $result = $this->gateway->core($selected)->paymentCreator()->start((string) $invoiceId, $urls);
         } catch (PaymentCreationFailed $e) {
-            return $this->creationRefused($e, $invoice, $coins, $selected, $minimums, $blocked);
+            return $this->creationRefused($e, $invoice, $coins, $selected, $minimums, $blocked, $enforce);
         } catch (ApiFailure $e) {
             $this->gateway->logger()->log('warning', 'Checkout: could not check the existing payment: ' . $e->getMessage(), ['invoiceId' => $invoiceId, 'kind' => $e->kind->value]);
 
@@ -218,10 +221,10 @@ final class CheckoutFlow
 
     /**
      * @param list<string> $coins
-     * @param array<string, MinimumStatus> $minimums
+     * @param array<string, MinimumHint> $minimums
      * @param list<string> $blocked
      */
-    private function creationRefused(PaymentCreationFailed $e, InvoiceSnapshot $invoice, array $coins, ?string $selected, array $minimums, array $blocked): CheckoutView
+    private function creationRefused(PaymentCreationFailed $e, InvoiceSnapshot $invoice, array $coins, ?string $selected, array $minimums, array $blocked, bool $enforce): CheckoutView
     {
         $this->alerts()->recordCreationFailure($e, $invoice->id, $invoice->currency);
         $reason = self::isDisplayCurrencyRefusal($e) ? PaymentCreationFailed::UNSUPPORTED_CURRENCY : $e->reason;
@@ -229,31 +232,41 @@ final class CheckoutFlow
             return self::refused($reason, Text::forCreationFailure(new PaymentCreationFailed($reason, 'refused'), $invoice->currency));
         }
 
-        $figure = null;
+        $amount = null;
+        $currency = null;
         if ($reason === PaymentCreationFailed::BELOW_MINIMUM) {
-            $coded = CodedMinimum::fromFailure($e);
-            if ($coded !== null && $coded->currency === strtoupper($invoice->currency) && ($selected === null || $this->gateway->minimums()->corroborated($selected, $coded))) {
-                $figure = $coded;
-                if ($selected !== null) {
-                    $this->gateway->minimums()->learn($selected, $coded);
-                    $minimums[$selected] = $this->gateway->minimums()->forCoin($selected, $invoice->currency, $invoice->total);
-                }
-            } elseif ($selected !== null) {
-                $figure = ($minimums[$selected] ?? null)?->minimum;
-            } else {
-                $figure = $this->gateway->minimums()->forAnyCoin($invoice->currency, $invoice->total)->minimum;
+            // Liddie's own figure in the invoice currency teaches the prefetch: the exact
+            // minimum of this coin, and the rate that converts every other published minimum.
+            $this->gateway->minimums()->learn($e, $selected);
+            $minimums = $this->minimumHints($coins, $invoice);
+            if ($enforce) {
+                $blocked = array_values(array_unique([...$blocked, ...array_filter($coins, static fn (string $c): bool => $minimums[$c]->isDisabled())]));
             }
-            if ($figure === null && $e->minimumUsd !== null) {
-                $figure = CodedMinimum::of($e->minimumUsd, 'USD');
-            }
+            // The figure comes from the prefetch only (one source): the minimum Liddie just stated
+            // once the core accepted it, else its estimate in the invoice currency, else none.
+            // Never the USD figure on an invoice in another currency, never an unchecked number.
+            $hint = $selected !== null ? ($minimums[$selected] ?? null) : $this->gateway->minimums()->assess(null, $invoice->currency, $invoice->total);
+            [$amount, $currency] = [$hint?->amount, $hint?->currency];
         }
         if ($selected !== null && \in_array($reason, [PaymentCreationFailed::BELOW_MINIMUM, PaymentCreationFailed::REJECTED], true) && !\in_array($selected, $blocked, true)) {
             $blocked[] = $selected;
         }
         $alternatives = \count($coins) > 1 && \count($blocked) < \count($coins);
-        $message = Text::forCreationFailure(new PaymentCreationFailed($reason, 'refused', null, $e->minimumUsd, $e->minimumCertain), $invoice->currency, $figure, $selected, $alternatives);
+        $message = Text::forCreationFailure(new PaymentCreationFailed($reason, 'refused', null, null, $e->minimumCertain), $invoice->currency, $amount, $currency);
 
         return new CheckoutView(CheckoutView::REFUSED, $alternatives ? $coins : [], $selected, $message, $reason === PaymentCreationFailed::BELOW_MINIMUM ? 'warning' : 'danger', null, false, $reason, null, null, $minimums, null, $blocked);
+    }
+
+    /**
+     * The minimum of every offered coin against the invoice total, in the invoice currency,
+     * with one read of the published list (never throws; unknown minimums disable nothing).
+     *
+     * @param list<string> $coins
+     * @return array<string, MinimumHint>
+     */
+    private function minimumHints(array $coins, InvoiceSnapshot $invoice): array
+    {
+        return $coins === [] ? [] : $this->gateway->minimums()->assessAll($coins, $invoice->currency, $invoice->total);
     }
 
     /** Liddie refused the invoice currency because it is not the account's display currency. */
@@ -320,18 +333,26 @@ final class CheckoutFlow
         return Decimal::normalize($scale > 0 ? substr($result, 0, -$scale) . '.' . substr($result, -$scale) : $result);
     }
 
-    /** @param array<string, MinimumStatus> $minimums */
-    private static function lowest(array $minimums): ?CodedMinimum
+    /**
+     * The lowest minimum of the offered coins, in the invoice currency: only when every coin has
+     * a figure (an unknown one could be lower, and a minimum must never be quoted too high).
+     *
+     * @param array<string, MinimumHint> $minimums
+     * @return array{0: ?string, 1: ?string}
+     */
+    private static function lowest(array $minimums): array
     {
         $lowest = null;
-        foreach ($minimums as $status) {
-            $figure = $status->minimum;
-            if ($figure !== null && ($lowest === null || ($figure->currency === $lowest->currency && Decimal::compare($figure->amount, $lowest->amount) < 0))) {
-                $lowest = $figure;
+        foreach ($minimums as $hint) {
+            if ($hint->amount === null) {
+                return [null, null];
+            }
+            if ($lowest === null || Decimal::compare($hint->amount, $lowest->amount ?? '0') < 0) {
+                $lowest = $hint;
             }
         }
 
-        return $lowest;
+        return [$lowest?->amount, $lowest?->currency];
     }
 
     /** @param 'danger'|'warning' $tone */

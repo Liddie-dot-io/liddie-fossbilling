@@ -22,7 +22,7 @@ final class CheckoutView
      * @param string|null $reason For REFUSED: the core's PaymentCreationFailed reason code (below_minimum, temporary, ...).
      * @param string|null $openCoin For CONFIRM_SWITCH: the coin of the open payment.
      * @param string|null $switchToken For CONFIRM_SWITCH: the token the confirm link carries.
-     * @param array<string, MinimumStatus> $minimums Per coin: where the invoice total stands against its minimum.
+     * @param array<string, \LiddieFOSSBilling\Vendor\Liddie\PluginCore\Service\MinimumHint> $minimums Per coin: where the invoice total stands against its minimum (core prefetch, invoice currency).
      * @param string|null $notice For REDIRECT: something the payer must read before paying (a partial
      *     payment, a replaced payment). The page is then never redirected automatically.
      * @param list<string> $blocked Coins that cannot be picked (certainly below their minimum, or just refused).

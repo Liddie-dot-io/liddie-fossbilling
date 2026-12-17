@@ -5,11 +5,12 @@ declare(strict_types=1);
 namespace LiddieFOSSBilling\Admin;
 
 use LiddieFOSSBilling\Checkout\CoinCatalogue;
-use LiddieFOSSBilling\Checkout\CodedMinimum;
 use LiddieFOSSBilling\Db\Database;
 use LiddieFOSSBilling\Db\Row;
 use LiddieFOSSBilling\Db\Schema;
+use LiddieFOSSBilling\I18n\Text;
 use LiddieFOSSBilling\Store\InvoiceOrderStore;
+use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Service\PublishedMinimums;
 
 /**
  * Read-only figures and lists for the Liddie admin page. Shows payment ids and merchant
@@ -99,22 +100,29 @@ final class Dashboard
     }
 
     /**
-     * The currencies offered at checkout for the admin summary: the full name and, when
-     * Liddie published one, the minimum payment in USD.
+     * The coins offered at checkout for the admin summary: the core term-table name and the
+     * minimum line from the same source as the payment page (the core prefetch). The figure is
+     * in the store's invoice currency when Liddie stated it or its rate is known; before that,
+     * a store invoicing in another currency than USD sees the published USD figure, which is
+     * what Liddie publishes (payers never see a USD figure on a EUR invoice).
      *
      * @param list<string> $coins
-     * @param array<string, string> $publishedUsd Ticker => minimum in USD (Minimums::published()).
      * @return list<array{code: string, name: string, minimum: ?string}>
      */
-    public static function offeredCurrencies(array $coins, array $publishedUsd): array
+    public static function offeredCurrencies(array $coins, ?PublishedMinimums $minimums, string $storeCurrency): array
     {
         $result = [];
         foreach ($coins as $coin) {
-            $minimum = isset($publishedUsd[$coin]) ? CodedMinimum::of($publishedUsd[$coin], 'USD') : null;
+            $line = null;
+            if ($minimums !== null) {
+                $amount = $minimums->threshold($coin, $storeCurrency)->amount;
+                $usd = $minimums->usdMinimum($coin);
+                $line = $amount !== null ? Text::minimumLine($amount, strtoupper($storeCurrency)) : ($usd !== null ? Text::minimumLine($usd, 'USD') : null);
+            }
             $result[] = [
                 'code' => $coin,
-                'name' => CoinCatalogue::description($coin),
-                'minimum' => $minimum === null ? null : $minimum->display() . ' USD',
+                'name' => CoinCatalogue::label($coin),
+                'minimum' => $line,
             ];
         }
 

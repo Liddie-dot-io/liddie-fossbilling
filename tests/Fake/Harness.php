@@ -45,23 +45,27 @@ final class Harness
     ];
 
     /**
-     * Put a fresh published-minimums entry in the cache, as the scheduled check would.
+     * Put a fresh published-minimums list in the cache, as the scheduled check would: one
+     * scripted read of GET /api/v1/min-orders through the core prefetch.
      *
      * @param array<string, string> $usd
      */
-    public function seedMinimums(array $usd, bool $ok = true, ?int $at = null): void
+    public function seedMinimums(array $usd): void
     {
-        $this->db->execute('DELETE FROM liddie_meta WHERE name = ?', ['minimums:published:sandbox']);
-        $this->db->execute('INSERT INTO liddie_meta (name, value) VALUES (?, ?)', [
-            'minimums:published:sandbox',
-            json_encode(['at' => $at ?? $this->now(), 'ok' => $ok, 'usd' => $usd], JSON_THROW_ON_ERROR),
-        ]);
+        $rows = [];
+        foreach ($usd as $ticker => $minimum) {
+            $rows[] = ['currency' => $ticker, 'minAmountUsd' => (float) $minimum];
+        }
+        $saved = $this->transport;
+        $this->transport = new ScriptedTransport([ScriptedTransport::json(200, ['ok' => true, 'data' => $rows])]);
+        $this->gateway()->minimums()->refresh();
+        $this->transport = $saved;
     }
 
-    /** Forget the cached published minimums (a cold cache). */
+    /** Forget the cached published minimums and every learned figure (a cold cache). */
     public function forgetMinimums(): void
     {
-        $this->db->execute('DELETE FROM liddie_meta WHERE name LIKE ?', ['minimums:%']);
+        $this->gateway()->minimums()->forget();
     }
 
     /**
@@ -80,7 +84,7 @@ final class Harness
     {
         $factory = new ApiFactory($this->clock, fn (): Transport => $this->transport, 5.0, 0);
 
-        return new LiddieGateway(GatewayConfig::fromArray(Fixtures::config($coins, $override)), $this->db, $this->billing, $this->log, $this->clock, $factory, fn (): Transport => $this->transport);
+        return new LiddieGateway(GatewayConfig::fromArray(Fixtures::config($coins, $override)), $this->db, $this->billing, $this->log, $this->clock, $factory);
     }
 
     public function now(): int

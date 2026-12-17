@@ -51,8 +51,10 @@ final class Maintenance
         }
 
         try {
-            // Keeps the checkout's minimum figures fresh, so a payment page rarely reads them itself.
-            $this->gateway->minimums()->refreshIfStale();
+            // Reads the published minimums when the cached list is older than ten minutes, so a
+            // payment page rarely waits for them, and drops the cache rows of the adapter's own minimums store (0.1.2 and earlier).
+            $this->gateway->minimums()->usdMinimums();
+            $this->gateway->database()->execute('DELETE FROM liddie_meta WHERE name LIKE ?', ['minimums:%']);
         } catch (\Throwable $e) {
             $logger->log('warning', 'Could not refresh the Liddie minimum payments; the next run tries again: ' . self::reason($e), ['exception' => $e::class]);
         }

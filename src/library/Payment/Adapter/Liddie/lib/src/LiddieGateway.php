@@ -5,20 +5,19 @@ declare(strict_types=1);
 namespace LiddieFOSSBilling;
 
 use LiddieFOSSBilling\Billing\InvoiceBilling;
-use LiddieFOSSBilling\Checkout\Minimums;
+use LiddieFOSSBilling\Store\MetaCache;
 use LiddieFOSSBilling\Config\GatewayConfig;
 use LiddieFOSSBilling\Config\GatewaySettingsStore;
 use LiddieFOSSBilling\Config\StoreIdentity;
 use LiddieFOSSBilling\Db\Database;
 use LiddieFOSSBilling\Store\EventStore;
 use LiddieFOSSBilling\Store\InvoiceOrderStore;
-use LiddieFOSSBilling\Vendor\Liddie\Http\CurlTransport;
-use LiddieFOSSBilling\Vendor\Liddie\Http\Transport;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Api\ApiFactory;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Api\LiddieApi;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\PluginCore;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Port\Clock;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Port\Logger;
+use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Service\PublishedMinimums;
 
 /**
  * Composition root of the FOSSBilling adapter: one gateway configuration, the adapter's
@@ -34,11 +33,12 @@ final class LiddieGateway
     private readonly EventStore $events;
     private readonly StoreIdentity $identity;
     private readonly ApiFactory $apiFactory;
-    /** @var \Closure(): Transport */
-    private readonly \Closure $transport;
-    private ?Minimums $minimums = null;
+    private ?PublishedMinimums $minimums = null;
     /** @var array<string, PluginCore> */
     private array $cores = [];
+
+    /** A payment page never waits longer than this for the published minimums (the core caps it at 5 s). */
+    public const MINIMUMS_TIMEOUT_SECONDS = 3.0;
 
     public function __construct(
         private readonly GatewayConfig $config,
@@ -47,19 +47,21 @@ final class LiddieGateway
         private readonly Logger $logger,
         private readonly Clock $clock,
         ?ApiFactory $apiFactory = null,
-        ?\Closure $transport = null,
     ) {
         $this->orders = new InvoiceOrderStore($db, $billing, $clock, $config->gatewayId);
         $this->events = new EventStore($db, $clock);
         $this->identity = new StoreIdentity($db);
         $this->apiFactory = $apiFactory ?? new ApiFactory($clock);
-        $this->transport = $transport ?? static fn (): Transport => new CurlTransport();
     }
 
-    /** The published and learned minimum payment of each coin (checkout picker). */
-    public function minimums(): Minimums
+    /**
+     * The minimum of each coin, from the core prefetch (one public read of the published
+     * list, cached in liddie_meta, plus the figures learned from Liddie's own refusals), always
+     * in the invoice currency. The one source of every minimum this adapter shows.
+     */
+    public function minimums(): PublishedMinimums
     {
-        return $this->minimums ??= new Minimums($this->db, $this->clock, $this->transport, $this->config->environment, $this->logger());
+        return $this->minimums ??= $this->core()->publishedMinimums(new MetaCache($this->db, $this->logger()), self::MINIMUMS_TIMEOUT_SECONDS);
     }
 
     /** The core, optionally for a checkout in which the payer picked $payCurrency. */
