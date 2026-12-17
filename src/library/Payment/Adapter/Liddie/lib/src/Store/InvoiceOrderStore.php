@@ -172,8 +172,32 @@ final class InvoiceOrderStore implements OrderStore
             }
             $note = self::notPayableNote($m[1], 'the FOSSBilling invoice is no longer unpaid', $m[2]);
         }
-        $this->db->execute('INSERT INTO liddie_note (invoice_id, note, created_at) VALUES (?, ?, ?)', [$invoiceId, $note, $this->now()]);
+        $this->db->execute('INSERT INTO liddie_note (invoice_id, note, created_at) VALUES (?, ?, ?)', [$invoiceId, self::invoiceWording($note), $this->now()]);
     }
+
+    /**
+     * The shared core writes its merchant notes for shops (orders that are fulfilled or
+     * shipped). FOSSBilling bills invoices that are marked as paid: the same notes in those
+     * words. A phrase the map does not know is kept as it is.
+     */
+    public static function invoiceWording(string $note): string
+    {
+        return strtr($note, self::INVOICE_WORDING);
+    }
+
+    private const INVOICE_WORDING = [
+        'The order was not fulfilled: review it' => 'The invoice was not marked as paid: review it',
+        'The order was not fulfilled automatically.' => 'The invoice was not marked as paid automatically.',
+        'The order is marked as paid.' => 'The invoice is marked as paid.',
+        'for this order, which another payment already paid' => 'for this invoice, which another payment already paid',
+        'was created for this order under another store id' => 'was created for this invoice under another store id',
+        'then fulfil or refund the order by hand.' => 'then apply or refund it by hand.',
+        'the payment fiat amount does not match the order total' => 'the payment amount does not match the invoice total',
+        'the payment fiat currency does not match the order currency' => 'the payment currency does not match the invoice currency',
+        'the payment is not one this order created' => 'the payment was not created for this invoice',
+        'the payment order reference does not match the order' => 'the payment reference does not match the invoice',
+        'an earlier payment of this order' => 'an earlier payment of this invoice',
+    ];
 
     /** The shared core's wording for a settlement on an order that is no longer awaiting payment. */
     private const CORE_ORPHAN_NOTE = '/^Liddie payment ([0-9a-fA-F]{24}) settled in full \(([0-9.]{1,40} ?[A-Z0-9_]{0,20})\), but the order is no longer awaiting payment, so it was not marked as paid\. Review it: ship the order or refund the payer\.$/D';

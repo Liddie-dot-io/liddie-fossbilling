@@ -250,4 +250,17 @@ final class InvoiceOrderStoreTest extends TestCase
             self::assertArrayHasKey($column, $row);
         }
     }
+
+    public function testCoreNotesAreWrittenInInvoiceWords(): void
+    {
+        self::assertSame(
+            'Liddie payment 6a0000000000000000000001 settled underpaid (received 0.2 of 0.4 LTC). The invoice was not marked as paid: review it, then refund the payer or ask for the difference.',
+            InvoiceOrderStore::invoiceWording('Liddie payment 6a0000000000000000000001 settled underpaid (received 0.2 of 0.4 LTC). The order was not fulfilled: review it, then refund the payer or ask for the difference.'),
+        );
+        self::assertSame(
+            'Liddie payment 6a0000000000000000000001 needs review: the payment amount does not match the invoice total. The invoice was not marked as paid automatically.',
+            InvoiceOrderStore::invoiceWording('Liddie payment 6a0000000000000000000001 needs review: the payment fiat amount does not match the order total. The order was not fulfilled automatically.'),
+        );
+        self::assertSame('Review flag cleared by an administrator.', InvoiceOrderStore::invoiceWording('Review flag cleared by an administrator.'));
+    }
 }
