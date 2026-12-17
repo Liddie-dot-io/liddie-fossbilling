@@ -132,6 +132,15 @@ final class MaintenanceTest extends TestCase
         $orders->attachPayment('27', '6b2400000000000000000027');
         $events->remember('liddie:27:paid:6b2400000000000000000099');
         $cases[27] = [null, 'awaiting_payment', 'Awaiting payment'];
+        // A payment that settled on an invoice FOSSBilling had already closed is not credited and
+        // waits for a person: it is under review, never "Awaiting payment" (no core outcome key).
+        foreach ([28 => 'canceled', 29 => 'refunded', 30 => 'paid'] as $closedId => $closedStatus) {
+            $this->h->billing->add($closedId, '49.90', 'USD', $closedStatus);
+            $settled = sprintf('6b2400000000000000%06d', $closedId);
+            $orders->attachPayment((string) $closedId, $settled);
+            self::assertFalse($orders->markPaid((string) $closedId, $settled));
+            $cases[$closedId] = [null, 'under_review', 'Under review'];
+        }
 
         $rows = [];
         foreach ((new Dashboard($this->h->db))->recent(50) as $row) {

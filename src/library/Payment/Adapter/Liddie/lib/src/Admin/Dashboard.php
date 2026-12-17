@@ -68,11 +68,12 @@ final class Dashboard
             );
             $paidBy = \is_string($row['paid_by_payment_id'] ?? null) ? $row['paid_by_payment_id'] : null;
             $keys = array_map(static fn (array $r): string => Row::str($r['event_key']), $this->db->fetchAll('SELECT event_key FROM liddie_event WHERE event_key LIKE ?', ['liddie:' . $invoiceId . ':%']));
-            $status = self::paymentStatus($invoiceId, Row::str($row['state']), $paidBy ?? ($payments === [] ? null : $payments[\count($payments) - 1]), $keys);
+            $needsReview = Row::int($row['needs_review']) === 1;
+            $status = self::paymentStatus($invoiceId, Row::str($row['state']), $paidBy ?? ($payments === [] ? null : $payments[\count($payments) - 1]), $keys, $needsReview);
             $result[] = [
                 'invoiceId' => $invoiceId,
                 'state' => Row::str($row['state']),
-                'needsReview' => Row::int($row['needs_review']) === 1,
+                'needsReview' => $needsReview,
                 'fulfilmentDue' => $row['state'] === InvoiceOrderStore::STATE_PAID && $row['fulfilment'] === InvoiceOrderStore::FULFILMENT_DUE,
                 'paymentIds' => $payments,
                 'paidBy' => $paidBy,
@@ -91,10 +92,12 @@ final class Dashboard
      * the settlement notes the core recorded for that payment (event keys
      * liddie:<invoice>:<outcome>:<payment>). A local read: no Liddie request on the admin page.
      * A full settlement wins over an earlier expiry (a late deposit settles an expired payment).
+     * A row flagged for review without a core outcome (a payment that settled on an invoice
+     * FOSSBilling had already closed, so it was not credited) is under review, not awaiting payment.
      *
      * @param list<string> $eventKeys
      */
-    public static function paymentStatus(int $invoiceId, string $state, ?string $paymentId, array $eventKeys): CustomerStatus
+    public static function paymentStatus(int $invoiceId, string $state, ?string $paymentId, array $eventKeys, bool $needsReview = false): CustomerStatus
     {
         if ($state === InvoiceOrderStore::STATE_PAID) {
             return CustomerStatus::Paid;
@@ -124,7 +127,7 @@ final class Dashboard
             }
         }
 
-        return $state === InvoiceOrderStore::STATE_ON_HOLD ? CustomerStatus::UnderReview : CustomerStatus::AwaitingPayment;
+        return $state === InvoiceOrderStore::STATE_ON_HOLD || $needsReview ? CustomerStatus::UnderReview : CustomerStatus::AwaitingPayment;
     }
     /**
      * The FOSSBilling status of each invoice (unpaid, paid, refunded, canceled), shown next to

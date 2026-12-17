@@ -26,7 +26,8 @@ All notable changes to Liddie for FOSSBilling are documented here. The format fo
 - A partially paid invoice opened from the plain payment link shows the partial payment and
   the remaining amount, and continues the existing payment instead of offering a new one.
 - The payment column of **Extensions > Liddie** names the state of the Liddie payment (paid,
-  underpaid, expired, ...) instead of "Awaiting payment" for settled payments.
+  underpaid, expired, under review for a payment that settled on a closed invoice) instead of
+  "Awaiting payment" for settled payments.
 - The Extensions list shows the installed version after an upgrade: the module records it on
   the next cron run or visit of **Extensions > Liddie**. The README has upgrade steps.
 
