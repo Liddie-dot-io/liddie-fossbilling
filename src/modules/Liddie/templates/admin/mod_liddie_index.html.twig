@@ -236,13 +236,8 @@
                                 </td>
                                 <td>
                                     <div class="d-flex flex-wrap gap-1">
-                                    {% if row.state == 'paid' %}
-                                        <span class="badge text-nowrap bg-success-lt">{{ 'Paid'|trans }}</span>
-                                    {% elseif row.state == 'on_hold' %}
-                                        <span class="badge text-nowrap bg-warning-lt">{{ 'On hold'|trans }}</span>
-                                    {% else %}
-                                        <span class="badge text-nowrap bg-secondary-lt">{{ 'Awaiting payment'|trans }}</span>
-                                    {% endif %}
+                                    {% set tone = {paid: 'bg-success-lt', partially_paid: 'bg-warning-lt', underpaid: 'bg-warning-lt', under_review: 'bg-warning-lt', processing: 'bg-info-lt'}[row.paymentStatus] ?? 'bg-secondary-lt' %}
+                                    <span class="badge text-nowrap {{ tone }}">{{ row.paymentLabel }}</span>
                                     {% if row.needsReview %}
                                         <span class="badge text-nowrap bg-warning-lt">{{ 'Needs review'|trans }}</span>
                                     {% endif %}

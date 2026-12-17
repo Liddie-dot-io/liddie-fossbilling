@@ -80,6 +80,7 @@ final class TermsAdoptionTest extends TestCase
             'minimum payment of every currency offered',
             'this invoice is paid.',
             'Choose another currency',
+            "'On hold'",
         ];
         $files = new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator(self::SOURCE, \FilesystemIterator::SKIP_DOTS));
         $checked = 0;

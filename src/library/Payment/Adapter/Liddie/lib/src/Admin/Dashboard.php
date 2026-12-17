@@ -10,6 +10,7 @@ use LiddieFOSSBilling\Db\Row;
 use LiddieFOSSBilling\Db\Schema;
 use LiddieFOSSBilling\I18n\Text;
 use LiddieFOSSBilling\Store\InvoiceOrderStore;
+use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Domain\CustomerStatus;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Service\PublishedMinimums;
 
 /**
@@ -45,9 +46,11 @@ final class Dashboard
     }
 
     /**
-     * Most recent invoices with a Liddie payment, review first.
+     * Most recent invoices with a Liddie payment, review first. paymentStatus/paymentLabel name
+     * the state of the invoice's Liddie payment (core status word), which is not the invoice's
+     * own state: a payment can settle on an invoice that was already closed.
      *
-     * @return list<array{invoiceId: int, state: string, needsReview: bool, fulfilmentDue: bool, paymentIds: list<string>, paidBy: ?string, updatedAt: string, notes: list<array{note: string, at: string}>}>
+     * @return list<array{invoiceId: int, state: string, needsReview: bool, fulfilmentDue: bool, paymentIds: list<string>, paidBy: ?string, updatedAt: string, notes: list<array{note: string, at: string}>, paymentStatus: string, paymentLabel: string}>
      */
     public function recent(int $limit = 25): array
     {
@@ -63,19 +66,65 @@ final class Dashboard
                 static fn (array $r): array => ['note' => Row::str($r['note']), 'at' => Row::str($r['created_at'])],
                 $this->db->fetchAll('SELECT note, created_at FROM liddie_note WHERE invoice_id = ? ORDER BY id DESC LIMIT 5', [$invoiceId]),
             );
+            $paidBy = \is_string($row['paid_by_payment_id'] ?? null) ? $row['paid_by_payment_id'] : null;
+            $keys = array_map(static fn (array $r): string => Row::str($r['event_key']), $this->db->fetchAll('SELECT event_key FROM liddie_event WHERE event_key LIKE ?', ['liddie:' . $invoiceId . ':%']));
+            $status = self::paymentStatus($invoiceId, Row::str($row['state']), $paidBy ?? ($payments === [] ? null : $payments[\count($payments) - 1]), $keys);
             $result[] = [
                 'invoiceId' => $invoiceId,
                 'state' => Row::str($row['state']),
                 'needsReview' => Row::int($row['needs_review']) === 1,
                 'fulfilmentDue' => $row['state'] === InvoiceOrderStore::STATE_PAID && $row['fulfilment'] === InvoiceOrderStore::FULFILMENT_DUE,
                 'paymentIds' => $payments,
-                'paidBy' => \is_string($row['paid_by_payment_id'] ?? null) ? $row['paid_by_payment_id'] : null,
+                'paidBy' => $paidBy,
                 'updatedAt' => Row::str($row['updated_at']),
                 'notes' => $notes,
+                'paymentStatus' => $status->value,
+                'paymentLabel' => Text::statusLabel($status),
             ];
         }
 
         return $result;
+    }
+
+    /**
+     * The state of the invoice's Liddie payment (the one that paid it, else the latest), from
+     * the settlement notes the core recorded for that payment (event keys
+     * liddie:<invoice>:<outcome>:<payment>). A local read: no Liddie request on the admin page.
+     * A full settlement wins over an earlier expiry (a late deposit settles an expired payment).
+     *
+     * @param list<string> $eventKeys
+     */
+    public static function paymentStatus(int $invoiceId, string $state, ?string $paymentId, array $eventKeys): CustomerStatus
+    {
+        if ($state === InvoiceOrderStore::STATE_PAID) {
+            return CustomerStatus::Paid;
+        }
+        $outcomes = [];
+        if ($paymentId !== null) {
+            $prefix = 'liddie:' . $invoiceId . ':';
+            foreach ($eventKeys as $key) {
+                $parts = str_starts_with($key, $prefix) ? explode(':', substr($key, \strlen($prefix))) : [];
+                if (($parts[1] ?? null) === $paymentId) {
+                    $outcomes[$parts[0]] = true;
+                }
+            }
+        }
+        foreach ([
+            'paid' => CustomerStatus::Paid,
+            'orphan' => CustomerStatus::Paid,
+            'extra' => CustomerStatus::Paid,
+            'underpaid' => CustomerStatus::Underpaid,
+            'review' => CustomerStatus::UnderReview,
+            'partial' => CustomerStatus::PartiallyPaid,
+            'expired' => CustomerStatus::Expired,
+            'cancelled' => CustomerStatus::Cancelled,
+        ] as $outcome => $status) {
+            if (isset($outcomes[$outcome])) {
+                return $status;
+            }
+        }
+
+        return $state === InvoiceOrderStore::STATE_ON_HOLD ? CustomerStatus::UnderReview : CustomerStatus::AwaitingPayment;
     }
     /**
      * The FOSSBilling status of each invoice (unpaid, paid, refunded, canceled), shown next to

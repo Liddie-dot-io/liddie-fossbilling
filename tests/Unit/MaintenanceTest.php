@@ -96,6 +96,55 @@ final class MaintenanceTest extends TestCase
         self::assertSame('Liddie payment needs review.', $recent[0]['notes'][0]['note']);
         self::assertSame(['awaiting' => 2, 'review' => 1, 'paid' => 0, 'due' => 0], $dashboard->counts());
     }
+    /**
+     * FB-V2-03: the Liddie payment column said "Awaiting payment" for payments that had settled
+     * (a full payment on a closed invoice, an underpaid or expired one). It names the state of
+     * the invoice's Liddie payment with the core status word.
+     */
+    public function testDashboardNamesTheLiddiePaymentStateNotAwaitingForASettledPayment(): void
+    {
+        $orders = $this->h->gateway()->orders();
+        $events = $this->h->gateway()->events();
+        $cases = [
+            // invoice => [event outcome recorded by the core for its latest payment, expected status]
+            20 => ['orphan:', 'paid', 'Paid'],
+            21 => ['underpaid:', 'underpaid', 'Underpaid'],
+            22 => ['expired:', 'expired', 'Expired'],
+            23 => ['cancelled:', 'cancelled', 'Cancelled'],
+            24 => ['partial:', 'partially_paid', 'Partially paid'],
+            25 => ['review:', 'under_review', 'Under review'],
+            26 => [null, 'awaiting_payment', 'Awaiting payment'],
+        ];
+        foreach ($cases as $invoiceId => [$outcome, $status, $label]) {
+            $this->h->billing->add($invoiceId);
+            $paymentId = sprintf('6b2400000000000000%06d', $invoiceId);
+            $orders->attachPayment((string) $invoiceId, $paymentId);
+            if ($outcome !== null) {
+                $events->remember('liddie:' . $invoiceId . ':' . $outcome . $paymentId . ($outcome === 'partial:' ? ':0.1' : ($outcome === 'underpaid:' || $outcome === 'review:' ? ':0123456789abcdef' : '')));
+            }
+        }
+        // A payment that expired and then settled from a late deposit is paid, not expired.
+        $events->remember('liddie:22:paid:6b2400000000000000000022');
+        $cases[22] = [null, 'paid', 'Paid'];
+        // Another payment's outcome never labels the latest one.
+        $this->h->billing->add(27);
+        $orders->attachPayment('27', '6b2400000000000000000099');
+        $orders->attachPayment('27', '6b2400000000000000000027');
+        $events->remember('liddie:27:paid:6b2400000000000000000099');
+        $cases[27] = [null, 'awaiting_payment', 'Awaiting payment'];
+
+        $rows = [];
+        foreach ((new Dashboard($this->h->db))->recent(50) as $row) {
+            $rows[$row['invoiceId']] = $row;
+        }
+
+        foreach ($cases as $invoiceId => [, $status, $label]) {
+            self::assertArrayHasKey($invoiceId, $rows);
+            self::assertSame($status, $rows[$invoiceId]['paymentStatus'], 'invoice ' . $invoiceId);
+            self::assertSame($label, $rows[$invoiceId]['paymentLabel'], 'invoice ' . $invoiceId);
+        }
+    }
+
     public function testDashboardReadsTheInvoiceStatusSeparatelyFromThePaymentState(): void
     {
         $this->h->db->execute('CREATE TABLE invoice (id INTEGER PRIMARY KEY, status TEXT)');
