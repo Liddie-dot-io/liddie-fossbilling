@@ -36,7 +36,15 @@ final class Terms
     /** Default payment method description shown under the title at checkout. */
     public const PAYMENT_METHOD_DESCRIPTION = 'Pay with Bitcoin, Ethereum, USDT, USDC and other crypto from your own wallet. You choose the coin and network before you pay.';
 
-    /** The payment method's name in admin screens, order lists and order notes. */
+    /**
+     * The plugin's own name: module, extension and gateway lists, the settings screen heading
+     * and merchant notes ("Liddie payment ..."). It is not the payment method shown on orders:
+     * each plugin records PAYMENT_METHOD_TITLE (the merchant's checkout title, "Pay with
+     * crypto" by default) as the order's payment method (FOSSBilling: as the gateway title),
+     * so the payer's order history and the back-office order lists show that title, never this
+     * name. PrestaShop included: it stores the checkout title on the order, so its back-office
+     * order list and order page read "Pay with crypto", not "Liddie".
+     */
     public const PAYMENT_METHOD_NAME = 'Liddie';
 
     /**
@@ -76,6 +84,15 @@ final class Terms
      * decimals), %2$s the ISO 4217 code. Example: "Minimum 23.00 EUR".
      */
     public const MINIMUM_LINE = 'Minimum %1$s %2$s';
+
+    /**
+     * The two figures of a partially paid payment, shown as a small label/value list on the
+     * payer's return page and in the admin order panel: what Liddie received so far, and what
+     * is still due. One word each, payer and admin alike: never "Still to pay", "Outstanding",
+     * "Balance due" or "Amount due".
+     */
+    public const RECEIVED = 'Received';
+    public const REMAINING = 'Remaining';
 
     /** A coin that cannot be chosen right now (not enabled, no wallet, or no minimum known and refused). */
     public const COIN_UNAVAILABLE = 'Unavailable';
@@ -280,6 +297,8 @@ final class Terms
             'notPayableInvoice' => CustomerMessages::INVOICE_NOT_PAYABLE,
             'unsupportedCurrency' => CustomerMessages::UNSUPPORTED_CURRENCY,
             'unsupportedCurrencyInvoice' => CustomerMessages::UNSUPPORTED_CURRENCY_INVOICE,
+            'unsupportedCurrencyNamed' => CustomerMessages::UNSUPPORTED_CURRENCY_NAMED,
+            'unsupportedCurrencyNamedInvoice' => CustomerMessages::UNSUPPORTED_CURRENCY_NAMED_INVOICE,
             'invalidAmount' => CustomerMessages::INVALID_AMOUNT,
             'invalidAmountInvoice' => CustomerMessages::INVALID_AMOUNT_INVOICE,
             'changed' => CustomerMessages::ORDER_CHANGED,

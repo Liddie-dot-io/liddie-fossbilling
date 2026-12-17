@@ -22,8 +22,8 @@ use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Service\PaymentCreationFailed;
  * TermsAdoptionTest asserts that each one is identical to the core value, so this adapter
  * cannot drift to its own wording. Every payer sentence is the invoice variant the core
  * picks (PayerContext::Invoice: "invoice", "support", never "order" or "the store"). Texts the
- * table has no concept for (the coin switch, a replaced payment, the received and remaining
- * figures) are written here with the same words. Plain ASCII, no glyphs.
+ * table has no concept for (the coin switch, a replaced payment) are written here with the
+ * same words. Plain ASCII, no glyphs.
  */
 final class Text
 {
@@ -83,28 +83,61 @@ final class Text
         return self::t('Unavailable');
     }
 
-    /** The invoice currency cannot be paid with Liddie (not USD or EUR, or not the account's display currency). */
-    public static function unsupportedCurrency(): string
+    /**
+     * The invoice currency cannot be paid with Liddie (not USD or EUR, or not the account's
+     * display currency). Names the currency (core CustomerMessages::unsupportedCurrencyIn(),
+     * invoice context) when it is a three-letter code; anything else gets the core sentence
+     * without a code, so an odd stored value is never printed.
+     */
+    public static function unsupportedCurrency(?string $currency = null): string
     {
+        $code = $currency === null ? '' : strtoupper(trim($currency));
+        if (preg_match('/^[A-Z]{3}$/D', $code) === 1) {
+            return sprintf(self::t('This payment method is not available for invoices in %s. Please choose another payment method.'), $code);
+        }
+
         return self::message(CustomerMessages::forRefusal(new PaymentCreationFailed(PaymentCreationFailed::UNSUPPORTED_CURRENCY, 'unsupported currency'), self::CONTEXT, null));
     }
 
     /**
-     * An open payment already received part of the amount: the core's partially-paid
-     * message for a page that offers the Liddie checkout (shown above Continue to payment),
-     * then what was received and what is still due.
+     * An open payment already received part of the amount: the core's partially-paid message
+     * for a page that offers the Liddie checkout (shown above Continue to payment). The figures
+     * are shown under it as a list (partialFigures()), like the other Liddie plugins.
+     */
+    public static function partiallyPaid(): string
+    {
+        return self::forStatus(CustomerStatus::PartiallyPaid, true);
+    }
+
+    /**
+     * What was received and what is still due, as label/value rows ("Received" / "Remaining",
+     * core Terms::RECEIVED and Terms::REMAINING), each figure with the coin symbol.
      *
      * @param string $received Plain decimal received so far.
-     * @param string|null $due Plain decimal still due, when it is known.
+     * @param string|null $due Plain decimal still due, when it is known (no row otherwise).
+     * @return list<array{0: string, 1: string}>
      */
-    public static function partiallyPaid(string $received, ?string $due, string $coin): string
+    public static function partialFigures(string $received, ?string $due, string $coin): array
     {
         $symbol = CoinCatalogue::symbol($coin);
-        $figures = $due === null
-            ? strtr(self::t('Received: :received :coin.'), [':received' => $received, ':coin' => $symbol])
-            : strtr(self::t('Received: :received :coin. Remaining: :due :coin.'), [':received' => $received, ':due' => $due, ':coin' => $symbol]);
+        $rows = [[self::received(), $received . ' ' . $symbol]];
+        if ($due !== null) {
+            $rows[] = [self::remaining(), $due . ' ' . $symbol];
+        }
 
-        return self::forStatus(CustomerStatus::PartiallyPaid, true) . ' ' . $figures;
+        return $rows;
+    }
+
+    /** Core Terms::RECEIVED. */
+    public static function received(): string
+    {
+        return self::t('Received');
+    }
+
+    /** Core Terms::REMAINING. */
+    public static function remaining(): string
+    {
+        return self::t('Remaining');
     }
 
     /** The previous payment of the invoice was closed and a new one was started. */
@@ -158,8 +191,8 @@ final class Text
             // Refusals.
             'This payment method is not available right now. Please choose another payment method.' => self::t('This payment method is not available right now. Please choose another payment method.'),
             'This invoice cannot be paid. Please contact support.' => self::t('This invoice cannot be paid. Please contact support.'),
-            'This payment method does not support the currency of this invoice.' => self::t('This payment method does not support the currency of this invoice.'),
-            'This invoice total cannot be paid with this payment method.' => self::t('This invoice total cannot be paid with this payment method.'),
+            'This payment method does not support the currency of this invoice. Please choose another payment method.' => self::t('This payment method does not support the currency of this invoice. Please choose another payment method.'),
+            'This invoice total cannot be paid with this payment method. Please choose another payment method.' => self::t('This invoice total cannot be paid with this payment method. Please choose another payment method.'),
             'This invoice changed after the payment started. Please contact support.' => self::t('This invoice changed after the payment started. Please contact support.'),
             'The payment could not be started right now. Please try again in a few minutes.' => self::t('The payment could not be started right now. Please try again in a few minutes.'),
             'The payment could not be started. Please try again or choose another payment method.' => self::t('The payment could not be started. Please try again or choose another payment method.'),

@@ -74,11 +74,33 @@ final class TextAndRendererTest extends TestCase
 
     public function testRefusalsUseTheCoreInvoiceSentences(): void
     {
-        self::assertSame('This payment method does not support the currency of this invoice.', Text::unsupportedCurrency());
-        self::assertSame('This payment method does not support the currency of this invoice.', Text::forCreationFailure(new PaymentCreationFailed(PaymentCreationFailed::UNSUPPORTED_CURRENCY, 'x'), 'LTC'));
+        self::assertSame('This payment method does not support the currency of this invoice. Please choose another payment method.', Text::unsupportedCurrency());
+        self::assertSame('This payment method does not support the currency of this invoice. Please choose another payment method.', Text::forCreationFailure(new PaymentCreationFailed(PaymentCreationFailed::UNSUPPORTED_CURRENCY, 'x'), 'LTC'));
         self::assertSame('This invoice cannot be paid. Please contact support.', Text::forCreationFailure(new PaymentCreationFailed(PaymentCreationFailed::ORDER_NOT_FOUND, 'x')));
-        self::assertSame('This invoice total cannot be paid with this payment method.', Text::forCreationFailure(new PaymentCreationFailed(PaymentCreationFailed::INVALID_AMOUNT, 'x')));
+        self::assertSame('This invoice total cannot be paid with this payment method. Please choose another payment method.', Text::forCreationFailure(new PaymentCreationFailed(PaymentCreationFailed::INVALID_AMOUNT, 'x')));
         self::assertSame('This invoice changed after the payment started. Please contact support.', Text::forCreationFailure(new PaymentCreationFailed(PaymentCreationFailed::ORDER_CHANGED, 'x')));
+    }
+
+    /** The unsupported-currency refusal names the invoice currency; an odd stored value is never printed. */
+    public function testTheUnsupportedCurrencyRefusalNamesTheInvoiceCurrency(): void
+    {
+        self::assertSame('This payment method is not available for invoices in GBP. Please choose another payment method.', Text::unsupportedCurrency('GBP'));
+        self::assertSame('This payment method is not available for invoices in GBP. Please choose another payment method.', Text::unsupportedCurrency(' gbp '));
+        foreach (['', 'GBPX', 'G1P', '<b>', 'EU', 'G P', "GB\0"] as $odd) {
+            self::assertSame('This payment method does not support the currency of this invoice. Please choose another payment method.', Text::unsupportedCurrency($odd), 'Attacker-shaped code: ' . json_encode($odd));
+        }
+    }
+
+    public function testThePartialFiguresAreALabelValueListUnderTheNotice(): void
+    {
+        self::assertSame([['Received', '0.3 LTC'], ['Remaining', '0.25 LTC']], Text::partialFigures('0.3', '0.25', 'LTC'));
+        self::assertSame([['Received', '0.3 USDT']], Text::partialFigures('0.3', null, 'USDT_TRC20'), 'No Remaining row when the due amount is unknown');
+        $renderer = new CheckoutRenderer('https://b.example/a/', 'https://b.example/p', '49.90', 'EUR', true);
+        $html = $renderer->render(new CheckoutView(CheckoutView::REDIRECT, ['LTC'], 'LTC', null, null, 'https://sandbox.liddie.io/i/abc', true, null, null, null, [], Text::partiallyPaid(), [], [['Received', '0.3 LTC'], ['Remaining', '<b>1</b> LTC']]));
+        self::assertStringContainsString('Send the remaining amount from the Liddie checkout page.<dl class="liddie-figures"><div><dt>Received</dt><dd>0.3 LTC</dd></div><div><dt>Remaining</dt><dd>&lt;b&gt;1&lt;/b&gt; LTC</dd></div></dl></div>', $html);
+        self::assertStringNotContainsString('Received:', $html, 'The figures are no longer inline in the sentence');
+        $plain = $renderer->render(new CheckoutView(CheckoutView::REDIRECT, ['LTC'], 'LTC', null, null, 'https://sandbox.liddie.io/i/abc', false, null, null, null, [], Text::previousPaymentClosed()));
+        self::assertStringNotContainsString('liddie-figures">', $plain, 'No empty list on a notice without figures');
     }
 
     public function testTheSandboxShowsTheCoreTestModeNoticeOnEveryView(): void

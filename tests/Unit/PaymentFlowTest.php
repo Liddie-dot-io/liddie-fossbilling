@@ -120,7 +120,8 @@ final class PaymentFlowTest extends TestCase
         self::assertSame(CheckoutView::REDIRECT, $view->kind);
         self::assertTrue($view->resumed);
         self::assertSame(0, $this->h->transport->remaining(), 'The switch check read is reused: no third read-back');
-        self::assertSame('Part of your payment was received, but the invoice total is not covered yet. Send the remaining amount from the Liddie checkout page. Received: 0.30817393 LTC. Remaining: 0.30817393 LTC.', $view->notice);
+        self::assertSame('Part of your payment was received, but the invoice total is not covered yet. Send the remaining amount from the Liddie checkout page.', $view->notice);
+        self::assertSame([['Received', '0.30817393 LTC'], ['Remaining', '0.30817393 LTC']], $view->figures);
     }
 
     /**
@@ -140,7 +141,8 @@ final class PaymentFlowTest extends TestCase
         self::assertSame(CheckoutView::REDIRECT, $view->kind, 'No fresh picker for an invoice whose payment already received money');
         self::assertTrue($view->resumed);
         self::assertSame('LTC', $view->selected);
-        self::assertSame('Part of your payment was received, but the invoice total is not covered yet. Send the remaining amount from the Liddie checkout page. Received: 0.2 LTC. Remaining: 0.41634786 LTC.', $view->notice);
+        self::assertSame('Part of your payment was received, but the invoice total is not covered yet. Send the remaining amount from the Liddie checkout page.', $view->notice);
+        self::assertSame([['Received', '0.2 LTC'], ['Remaining', '0.41634786 LTC']], $view->figures);
         self::assertNotNull($view->checkoutUrl);
         self::assertSame([Fixtures::PAYMENT], $gateway->orders()->find('7')?->paymentIds, 'No second payment');
         foreach ($this->h->transport->requests as $request) {
@@ -198,7 +200,8 @@ final class PaymentFlowTest extends TestCase
         $view = (new CheckoutFlow($gateway))->view(Fixtures::INVOICE, 'LTC', $this->urls);
 
         self::assertSame(CheckoutView::REDIRECT, $view->kind);
-        self::assertSame('Part of your payment was received, but the invoice total is not covered yet. Send the remaining amount from the Liddie checkout page. Received: 0.3 LTC.', $view->notice);
+        self::assertSame('Part of your payment was received, but the invoice total is not covered yet. Send the remaining amount from the Liddie checkout page.', $view->notice);
+        self::assertSame([['Received', '0.3 LTC']], $view->figures);
         self::assertCount(1, $this->h->transport->requests, 'The page reuses the core\'s read instead of reading the payment again');
     }
 
@@ -210,7 +213,8 @@ final class PaymentFlowTest extends TestCase
 
         $view = (new CheckoutFlow($gateway))->view(Fixtures::INVOICE, 'LTC', $this->urls);
 
-        self::assertSame('Part of your payment was received, but the invoice total is not covered yet. Send the remaining amount from the Liddie checkout page. Received: 0.5 LTC. Remaining: 999999999998.500000000000000001 LTC.', $view->notice, '12 integer digits and 18 decimals, subtracted exactly');
+        self::assertSame('Part of your payment was received, but the invoice total is not covered yet. Send the remaining amount from the Liddie checkout page.', $view->notice);
+        self::assertSame([['Received', '0.5 LTC'], ['Remaining', '999999999998.500000000000000001 LTC']], $view->figures, '12 integer digits and 18 decimals, subtracted exactly');
     }
 
     public function testANewPaymentAfterAnExpiredOneTellsThePayerNotToUseTheOldAddress(): void
@@ -529,7 +533,7 @@ final class PaymentFlowTest extends TestCase
 
         self::assertSame(CheckoutView::REFUSED, $view->kind);
         self::assertSame(PaymentCreationFailed::UNSUPPORTED_CURRENCY, $view->reason);
-        self::assertSame('This payment method does not support the currency of this invoice.', $view->message);
+        self::assertSame('This payment method is not available for invoices in USD. Please choose another payment method.', $view->message);
         self::assertSame([], $view->coins, 'Every other coin would be refused the same way: no picker');
 
         // The next payer is told at once: no request is spent while the refusal is recent.
@@ -546,7 +550,7 @@ final class PaymentFlowTest extends TestCase
         $view = (new CheckoutFlow($this->h->gateway(['LTC', 'DOGE'])))->view(8, null, $this->urls);
 
         self::assertSame(CheckoutView::REFUSED, $view->kind);
-        self::assertSame('This payment method does not support the currency of this invoice.', $view->message);
+        self::assertSame('This payment method is not available for invoices in GBP. Please choose another payment method.', $view->message);
         self::assertSame([], $this->h->transport->requests);
     }
 
@@ -876,7 +880,8 @@ final class PaymentFlowTest extends TestCase
         self::assertSame(CheckoutView::REDIRECT, $view->kind);
         self::assertTrue($view->resumed);
         self::assertNotNull($view->checkoutUrl, 'Continue to payment');
-        self::assertSame('Part of your payment was received, but the invoice total is not covered yet. Send the remaining amount from the Liddie checkout page. Received: 0.2 LTC. Remaining: 0.4 LTC.', $view->notice);
+        self::assertSame('Part of your payment was received, but the invoice total is not covered yet. Send the remaining amount from the Liddie checkout page.', $view->notice);
+        self::assertSame([['Received', '0.2 LTC'], ['Remaining', '0.4 LTC']], $view->figures);
         self::assertSame([Fixtures::PAYMENT], $gateway->orders()->find('7')?->paymentIds);
         $this->noPaymentWasCreatedOrCancelled();
     }
@@ -970,7 +975,8 @@ final class PaymentFlowTest extends TestCase
         self::assertSame(CheckoutView::REDIRECT, $view->kind);
         self::assertTrue($view->resumed);
         self::assertSame('https://sandbox.liddie.io/invoice/abc123', $view->checkoutUrl);
-        self::assertSame('Part of your payment was received, but the invoice total is not covered yet. Send the remaining amount from the Liddie checkout page. Received: 0.2 LTC. Remaining: 0.4 LTC.', $view->notice);
+        self::assertSame('Part of your payment was received, but the invoice total is not covered yet. Send the remaining amount from the Liddie checkout page.', $view->notice);
+        self::assertSame([['Received', '0.2 LTC'], ['Remaining', '0.4 LTC']], $view->figures);
         self::assertCount(1, $this->h->transport->requests, 'One return, one Liddie read');
         $this->noPaymentWasCreatedOrCancelled();
     }
@@ -1080,7 +1086,7 @@ final class PaymentFlowTest extends TestCase
 
         self::assertSame(CheckoutView::REDIRECT, $view->kind);
         self::assertCount(1, $this->h->transport->requests);
-        self::assertStringEndsWith('Received: 0.3 LTC. Remaining: 0.3 LTC.', (string) $view->notice, 'The fresher read is the one shown');
+        self::assertSame([['Received', '0.3 LTC'], ['Remaining', '0.3 LTC']], $view->figures, 'The fresher read is the one shown');
     }
 
     /**

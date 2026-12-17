@@ -8,6 +8,15 @@ All notable changes to Liddie for FOSSBilling are documented here. The format fo
 
 ### Changed
 
+- Bundles Liddie plugin core a8d8601. A partially paid payment shows its figures as a small
+  "Received" / "Remaining" list under the notice (core `Terms::RECEIVED` /
+  `Terms::REMAINING`), like the other Liddie plugins, instead of "Received: ... Remaining:
+  ..." inside the sentence (`Text::partialFigures()`, `CheckoutView::$figures`).
+- An invoice in a currency Liddie does not take (or not the account's display currency) now
+  reads "This payment method is not available for invoices in GBP. Please choose another
+  payment method." (core `CustomerMessages::UNSUPPORTED_CURRENCY_NAMED_INVOICE`, the code
+  only when it is three letters); the core sentences without a code end with the same next
+  step.
 - Bundles Liddie plugin core 5ccd305. A below-minimum refusal is remembered with
   `PublishedMinimums::rememberRefusal()`: a certain refusal from Liddie disables that coin
   for that total for 30 minutes (with the figure Liddie stated in the invoice currency when

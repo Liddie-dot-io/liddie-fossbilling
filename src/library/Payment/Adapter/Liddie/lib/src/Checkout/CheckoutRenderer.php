@@ -169,7 +169,7 @@ final class CheckoutRenderer
         }
         $html = '';
         if ($view->notice !== null) {
-            $html .= '<div class="alert alert-warning liddie-message liddie-notice" role="status">' . self::e($view->notice) . '</div>';
+            $html .= '<div class="alert alert-warning liddie-message liddie-notice" role="status">' . self::e($view->notice) . self::figures($view->figures) . '</div>';
         }
         $html .= '<p class="liddie-intro">' . self::e($view->resumed ? Text::checkout('resume') : (\count($view->coins) === 0 ? Text::checkout('intro_hosted') : Text::checkout('redirecting'))) . '</p>';
         if ($view->selected !== null && CoinCatalogue::isKnown($view->selected)) {
@@ -190,6 +190,25 @@ final class CheckoutRenderer
         return $html;
     }
 
+    /**
+     * The partial-payment figures as a small label/value list ("Received", "Remaining"),
+     * the way the other Liddie plugins show them.
+     *
+     * @param list<array{0: string, 1: string}> $rows
+     */
+    private static function figures(array $rows): string
+    {
+        if ($rows === []) {
+            return '';
+        }
+        $html = '<dl class="liddie-figures">';
+        foreach ($rows as [$label, $value]) {
+            $html .= '<div><dt>' . self::e($label) . '</dt><dd>' . self::e($value) . '</dd></div>';
+        }
+
+        return $html . '</dl>';
+    }
+
     private static function style(): string
     {
         return '<style>'
@@ -207,6 +226,10 @@ final class CheckoutRenderer
             . '.liddie-total strong{font-size:1.15rem}'
             . '.liddie-test-mode{display:inline-block;margin:0 0 1rem;padding:.25rem .6rem;font-size:.85rem;font-weight:600;border:1px solid var(--bs-warning-border-subtle,#ffe69c);border-radius:var(--bs-border-radius,.375rem);color:var(--bs-warning-text-emphasis,#664d03);background-color:var(--bs-warning-bg-subtle,#fff3cd)}'
             . '.liddie-intro{margin-bottom:.75rem}'
+            . '.liddie-figures{margin:.6rem 0 0;display:grid;gap:.2rem}'
+            . '.liddie-figures>div{display:flex;flex-wrap:wrap;justify-content:space-between;gap:0 1rem}'
+            . '.liddie-figures dt{font-weight:400;margin:0}'
+            . '.liddie-figures dd{font-weight:600;margin:0;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}'
             . '.liddie-message.alert-warning{color:var(--bs-warning-text-emphasis,#664d03);background-color:var(--bs-warning-bg-subtle,#fff3cd);border-color:var(--bs-warning-border-subtle,#ffe69c)}'
             . '.liddie-message.alert-danger{color:var(--bs-danger-text-emphasis,#58151c);background-color:var(--bs-danger-bg-subtle,#f8d7da);border-color:var(--bs-danger-border-subtle,#f1aeb5)}'
             . '.liddie-picker fieldset{border:0;padding:0;margin:0;min-width:0}'

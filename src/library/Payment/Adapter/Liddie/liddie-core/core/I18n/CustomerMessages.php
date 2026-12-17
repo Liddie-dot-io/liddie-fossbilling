@@ -29,10 +29,18 @@ final class CustomerMessages
     public const NOT_AVAILABLE = 'This payment method is not available right now. Please choose another payment method.';
     public const ORDER_NOT_PAYABLE = 'This order cannot be paid. Please contact the store.';
     public const INVOICE_NOT_PAYABLE = 'This invoice cannot be paid. Please contact support.';
-    public const UNSUPPORTED_CURRENCY = 'This payment method does not support the currency of this order.';
-    public const UNSUPPORTED_CURRENCY_INVOICE = 'This payment method does not support the currency of this invoice.';
-    public const INVALID_AMOUNT = 'This order total cannot be paid with this payment method.';
-    public const INVALID_AMOUNT_INVOICE = 'This invoice total cannot be paid with this payment method.';
+    public const UNSUPPORTED_CURRENCY = 'This payment method does not support the currency of this order. Please choose another payment method.';
+    public const UNSUPPORTED_CURRENCY_INVOICE = 'This payment method does not support the currency of this invoice. Please choose another payment method.';
+    /**
+     * The unsupported-currency sentence that names the currency, for an adapter that knows the
+     * order or invoice currency before (or instead of) asking Liddie: %s is the ISO 4217 code,
+     * for example "This payment method is not available for orders in GBP." Prefer it to
+     * UNSUPPORTED_CURRENCY whenever the code is known; see unsupportedCurrencyIn().
+     */
+    public const UNSUPPORTED_CURRENCY_NAMED = 'This payment method is not available for orders in %s. Please choose another payment method.';
+    public const UNSUPPORTED_CURRENCY_NAMED_INVOICE = 'This payment method is not available for invoices in %s. Please choose another payment method.';
+    public const INVALID_AMOUNT = 'This order total cannot be paid with this payment method. Please choose another payment method.';
+    public const INVALID_AMOUNT_INVOICE = 'This invoice total cannot be paid with this payment method. Please choose another payment method.';
 
     /*
      * Below the minimum. "For the selected payment method" when the payer chose a coin; "to
@@ -124,6 +132,16 @@ final class CustomerMessages
             PaymentCreationFailed::TEMPORARY => self::TEMPORARY,
             default => self::REJECTED,
         };
+    }
+
+    /**
+     * The unsupported-currency sentence that names the currency (%s: the ISO 4217 code) for
+     * the context. The adapter translates this msgid and formats it with the code; a code
+     * that is not three letters must not be formatted in (use forRefusal() instead).
+     */
+    public static function unsupportedCurrencyIn(PayerContext $context = PayerContext::Order): string
+    {
+        return $context === PayerContext::Invoice ? self::UNSUPPORTED_CURRENCY_NAMED_INVOICE : self::UNSUPPORTED_CURRENCY_NAMED;
     }
 
     /**

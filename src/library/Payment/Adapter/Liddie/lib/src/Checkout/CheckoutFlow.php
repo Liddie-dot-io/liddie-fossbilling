@@ -236,8 +236,9 @@ final class CheckoutFlow
             // The core may keep the payer on a funded payment in another coin: show the coin really used.
             $used = $result->payCurrency !== null && \in_array($result->payCurrency, $coins, true) ? $result->payCurrency : $selected;
             $notice = null;
+            $figures = [];
             if ($result->reused) {
-                $notice = $this->partialNotice($invoiceId, $result->paymentId, $used);
+                [$notice, $figures] = $this->partialNotice($invoiceId, $result->paymentId, $used) ?? [null, []];
             } elseif ($paymentIdsBefore !== [] && $switchToken === null) {
                 // A new payment replaced one that expired or was cancelled: the payer must not
                 // pay the old address, so say so and do not redirect automatically.
@@ -245,7 +246,7 @@ final class CheckoutFlow
             }
             $notice ??= $stateNotice;
 
-            return new CheckoutView(CheckoutView::REDIRECT, $coins, $used, null, null, $result->checkoutUrl, $result->reused, null, null, null, [], $notice);
+            return new CheckoutView(CheckoutView::REDIRECT, $coins, $used, null, null, $result->checkoutUrl, $result->reused, null, null, null, [], $notice, [], $figures);
         }
         $outcome = $result->settledOutcome ?? Outcome::Pending;
         $status = CustomerStatus::fromOutcome($outcome);
@@ -325,7 +326,9 @@ final class CheckoutFlow
         $this->read[$latest] = $payment;
         $used = \in_array($coin, $coins, true) ? $coin : null;
 
-        return new CheckoutView(CheckoutView::REDIRECT, $coins, $used, null, null, $url, true, null, null, null, [], $this->partialNotice($invoiceId, $latest, $used));
+        [$notice, $figures] = $this->partialNotice($invoiceId, $latest, $used) ?? [null, []];
+
+        return new CheckoutView(CheckoutView::REDIRECT, $coins, $used, null, null, $url, true, null, null, null, [], $notice, [], $figures);
     }
 
     /**
@@ -417,7 +420,7 @@ final class CheckoutFlow
             || $this->alerts()->displayCurrencyRefusing($currency, self::CURRENCY_REFUSAL_SECONDS) !== null;
 
         return $unsupported
-            ? self::refused(PaymentCreationFailed::UNSUPPORTED_CURRENCY, Text::unsupportedCurrency())
+            ? self::refused(PaymentCreationFailed::UNSUPPORTED_CURRENCY, Text::unsupportedCurrency($currency))
             : null;
     }
 
@@ -430,6 +433,9 @@ final class CheckoutFlow
     {
         $this->alerts()->recordCreationFailure($e, $invoice->id, $invoice->currency);
         $reason = self::isDisplayCurrencyRefusal($e) ? PaymentCreationFailed::UNSUPPORTED_CURRENCY : $e->reason;
+        if ($reason === PaymentCreationFailed::UNSUPPORTED_CURRENCY) {
+            return self::refused($reason, Text::unsupportedCurrency($invoice->currency));
+        }
         if (\in_array($reason, self::STORE_LEVEL, true)) {
             return self::refused($reason, Text::forCreationFailure(new PaymentCreationFailed($reason, 'refused'), $selected));
         }
@@ -485,8 +491,10 @@ final class CheckoutFlow
      * When the reused payment already received part of the amount: what was received and
      * what is still due, read back from Liddie (display only), or the amount the webhook
      * recorded when the read-back fails or lies. Null for a payment that received nothing.
+     *
+     * @return array{0: string, 1: list<array{0: string, 1: string}>}|null The notice and its figure rows.
      */
-    private function partialNotice(int $invoiceId, string $paymentId, ?string $coin): ?string
+    private function partialNotice(int $invoiceId, string $paymentId, ?string $coin): ?array
     {
         if ($coin === null) {
             return null;
@@ -515,7 +523,7 @@ final class CheckoutFlow
             }
         }
 
-        return $received === null ? null : Text::partiallyPaid($received, $due, $coin);
+        return $received === null ? null : [Text::partiallyPaid(), Text::partialFigures($received, $due, $coin)];
     }
 
     /**

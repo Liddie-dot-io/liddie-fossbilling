@@ -144,7 +144,12 @@ final class TermsAdoptionTest extends TestCase
         self::assertSame($messages['unavailable'], Text::forCreationFailure(new PaymentCreationFailed(PaymentCreationFailed::NOT_CONFIGURED, 'x')));
         self::assertSame($messages['temporary'], Text::forCreationFailure(new PaymentCreationFailed(PaymentCreationFailed::TEMPORARY, 'x')));
         self::assertSame($messages['rejected'], Text::forCreationFailure(new PaymentCreationFailed(PaymentCreationFailed::REJECTED, 'x')));
-        self::assertSame(CustomerMessages::STATUS_PARTIALLY_PAID_INVOICE_ON_PAYMENT_PAGE . ' Received: 0.3 LTC. Remaining: 0.3 LTC.', Text::partiallyPaid('0.3', '0.3', 'LTC'), 'Shown above Continue to payment: no "return to the payment page"');
+        self::assertSame(CustomerMessages::STATUS_PARTIALLY_PAID_INVOICE_ON_PAYMENT_PAGE, Text::partiallyPaid(), 'Shown above Continue to payment: no "return to the payment page"');
+        self::assertSame([[Terms::RECEIVED, '0.3 LTC'], [Terms::REMAINING, '0.3 LTC']], Text::partialFigures('0.3', '0.3', 'LTC'));
+        self::assertSame(Terms::RECEIVED, Text::received());
+        self::assertSame(Terms::REMAINING, Text::remaining());
+        self::assertSame(sprintf(CustomerMessages::unsupportedCurrencyIn(PayerContext::Invoice), 'GBP'), Text::unsupportedCurrency('GBP'));
+        self::assertStringContainsString("self::t('" . CustomerMessages::UNSUPPORTED_CURRENCY_NAMED_INVOICE . "')", (string) file_get_contents(self::SOURCE . '/library/Payment/Adapter/Liddie/lib/src/I18n/Text.php'));
     }
 
     /**
@@ -186,6 +191,11 @@ final class TermsAdoptionTest extends TestCase
             'Crypto payment is not available for invoices in',
             'your order is confirmed',
             'add items to your order',
+            // Core a8d8601: the partial figures are a Received/Remaining list, not inline text.
+            'Received: :received',
+            'Remaining: :due',
+            'Still to pay',
+            'Outstanding',
         ];
         $payerOnly = [
             // The order variants of the payer sentences never appear in this adapter's source.
