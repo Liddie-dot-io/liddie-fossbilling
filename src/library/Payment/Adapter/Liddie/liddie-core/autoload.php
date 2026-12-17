@@ -31,6 +31,7 @@ spl_autoload_register(static function (string $class): void {
         'LiddieFOSSBilling\\Vendor\\Liddie\\PluginCore\\Domain\\Settings' => '/core/Domain/Settings.php',
         'LiddieFOSSBilling\\Vendor\\Liddie\\PluginCore\\Domain\\StoreId' => '/core/Domain/StoreId.php',
         'LiddieFOSSBilling\\Vendor\\Liddie\\PluginCore\\I18n\\CustomerMessages' => '/core/I18n/CustomerMessages.php',
+        'LiddieFOSSBilling\\Vendor\\Liddie\\PluginCore\\I18n\\PayerContext' => '/core/I18n/PayerContext.php',
         'LiddieFOSSBilling\\Vendor\\Liddie\\PluginCore\\I18n\\Terms' => '/core/I18n/Terms.php',
         'LiddieFOSSBilling\\Vendor\\Liddie\\PluginCore\\Log\\RedactingLogger' => '/core/Log/RedactingLogger.php',
         'LiddieFOSSBilling\\Vendor\\Liddie\\PluginCore\\PluginCore' => '/core/PluginCore.php',

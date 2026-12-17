@@ -20,7 +20,9 @@ use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Support\Decimal;
  * currency: "SYMBOL (Network)", for example "BTC (Bitcoin)", "ETH (Base)", "USDT (Tron)".
  *
  * Shopper messages stay in CustomerMessages (their msgids are already shipped); this table
- * points at them instead of repeating them, so each sentence still exists exactly once.
+ * points at them instead of repeating them, so each sentence still exists exactly once. A
+ * key ending in "Invoice" is the invoice-context variant (PayerContext::Invoice) of the key
+ * without it; "AnyCoin" is the variant for a payer who picks the coin on Liddie.
  */
 final class Terms
 {
@@ -37,8 +39,37 @@ final class Terms
     /** The payment method's name in admin screens, order lists and order notes. */
     public const PAYMENT_METHOD_NAME = 'Liddie';
 
+    /**
+     * What the payer pays in a store (WooCommerce, PrestaShop, OpenCart). Payer sentences use
+     * exactly this noun in the order context (PayerContext::Order).
+     */
+    public const ORDER = 'order';
+
+    /**
+     * What the payer pays in a billing system (FOSSBilling). Payer sentences use exactly this
+     * noun in the invoice context (PayerContext::Invoice), never "order".
+     */
+    public const INVOICE = 'invoice';
+
+    /**
+     * The crypto asset the payer sends ("BTC (Bitcoin)", "USDT (Tron)"). Always "coin", never
+     * "currency" (which is the fiat currency of the order or invoice) or "cryptocurrency".
+     */
+    public const COIN = 'coin';
+
     /** Label of the coin selector at checkout. */
     public const CHOOSE_COIN = 'Choose a coin';
+
+    /** Admin setting label: the coins the payer may choose from. */
+    public const ACCEPTED_COINS = 'Accepted coins';
+
+    /** Admin setting label: the Liddie environment, and its two choices. */
+    public const ENVIRONMENT = 'Environment';
+    public const ENVIRONMENT_SANDBOX = 'Sandbox (test payments)';
+    public const ENVIRONMENT_PRODUCTION = 'Production (real payments)';
+
+    /** The notice shown to the payer while the plugin runs in the sandbox (same sentence as CustomerMessages::TEST_MODE). */
+    public const TEST_MODE_NOTICE = CustomerMessages::TEST_MODE;
 
     /**
      * Minimum order line under a coin: %1$s is the amount (see minimumLine() for the
@@ -233,20 +264,48 @@ final class Terms
     {
         return [
             'belowMinimum' => CustomerMessages::BELOW_MINIMUM,
+            'belowMinimumAnyCoin' => CustomerMessages::BELOW_MINIMUM_ANY_COIN,
+            'belowMinimumInvoice' => CustomerMessages::BELOW_MINIMUM_INVOICE,
+            'belowMinimumAnyCoinInvoice' => CustomerMessages::BELOW_MINIMUM_ANY_COIN_INVOICE,
             'belowMinimumWithFigure' => CustomerMessages::BELOW_MINIMUM_WITH_FIGURE,
+            'belowMinimumAnyCoinWithFigure' => CustomerMessages::BELOW_MINIMUM_ANY_COIN_WITH_FIGURE,
+            'belowMinimumWithFigureInvoice' => CustomerMessages::BELOW_MINIMUM_WITH_FIGURE_INVOICE,
+            'belowMinimumAnyCoinWithFigureInvoice' => CustomerMessages::BELOW_MINIMUM_ANY_COIN_WITH_FIGURE_INVOICE,
             'possiblyBelowMinimum' => CustomerMessages::POSSIBLY_BELOW_MINIMUM,
+            'possiblyBelowMinimumAnyCoin' => CustomerMessages::POSSIBLY_BELOW_MINIMUM_ANY_COIN,
+            'possiblyBelowMinimumInvoice' => CustomerMessages::POSSIBLY_BELOW_MINIMUM_INVOICE,
+            'possiblyBelowMinimumAnyCoinInvoice' => CustomerMessages::POSSIBLY_BELOW_MINIMUM_ANY_COIN_INVOICE,
             'unavailable' => CustomerMessages::NOT_AVAILABLE,
+            'notPayable' => CustomerMessages::ORDER_NOT_PAYABLE,
+            'notPayableInvoice' => CustomerMessages::INVOICE_NOT_PAYABLE,
+            'unsupportedCurrency' => CustomerMessages::UNSUPPORTED_CURRENCY,
+            'unsupportedCurrencyInvoice' => CustomerMessages::UNSUPPORTED_CURRENCY_INVOICE,
+            'invalidAmount' => CustomerMessages::INVALID_AMOUNT,
+            'invalidAmountInvoice' => CustomerMessages::INVALID_AMOUNT_INVOICE,
+            'changed' => CustomerMessages::ORDER_CHANGED,
+            'changedInvoice' => CustomerMessages::INVOICE_CHANGED,
             'paid' => CustomerMessages::STATUS_PAID,
+            'paidInvoice' => CustomerMessages::STATUS_PAID_INVOICE,
             'processing' => CustomerMessages::STATUS_PROCESSING,
             'awaitingPayment' => CustomerMessages::STATUS_AWAITING_PAYMENT,
+            'awaitingPaymentOnPaymentPage' => CustomerMessages::STATUS_AWAITING_PAYMENT_ON_PAYMENT_PAGE,
             'partiallyPaid' => CustomerMessages::STATUS_PARTIALLY_PAID,
+            'partiallyPaidInvoice' => CustomerMessages::STATUS_PARTIALLY_PAID_INVOICE,
+            'partiallyPaidOnPaymentPage' => CustomerMessages::STATUS_PARTIALLY_PAID_ON_PAYMENT_PAGE,
+            'partiallyPaidInvoiceOnPaymentPage' => CustomerMessages::STATUS_PARTIALLY_PAID_INVOICE_ON_PAYMENT_PAGE,
             'underpaid' => CustomerMessages::STATUS_UNDERPAID,
+            'underpaidInvoice' => CustomerMessages::STATUS_UNDERPAID_INVOICE,
             'underReview' => CustomerMessages::STATUS_UNDER_REVIEW,
+            'underReviewInvoice' => CustomerMessages::STATUS_UNDER_REVIEW_INVOICE,
             'expired' => CustomerMessages::STATUS_EXPIRED,
+            'expiredInvoice' => CustomerMessages::STATUS_EXPIRED_INVOICE,
             'cancelled' => CustomerMessages::STATUS_CANCELLED,
+            'cancelledInvoice' => CustomerMessages::STATUS_CANCELLED_INVOICE,
             'unknown' => CustomerMessages::STATUS_UNKNOWN,
+            'unknownInvoice' => CustomerMessages::STATUS_UNKNOWN_INVOICE,
             'temporary' => CustomerMessages::TEMPORARY,
             'rejected' => CustomerMessages::REJECTED,
+            'testMode' => CustomerMessages::TEST_MODE,
         ];
     }
 

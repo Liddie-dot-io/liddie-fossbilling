@@ -27,28 +27,34 @@ use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Support\Decimal;
  *   today's behaviour (every coin selectable, no figure), is logged, and is retried after
  *   a short back-off. A stale cache entry is never used: past FRESH_SECONDS the list is read
  *   again, and if that read fails the coins are shown without a minimum rather than with an
- *   old one (a minimum that has since dropped must never disable a coin).
+ *   old one.
  *
- * Currency of the figure: the list is published in USD. A store priced in USD compares
- * exactly. Another currency shows a figure only from what Liddie itself stated: a coded
- * AMOUNT_BELOW_MINIMUM refusal carries the minimum in the order currency AND in USD
- * (learn()). The stated figure of that coin is used for STATED_SECONDS, and the rate the two
- * figures imply converts the other published minimums for RATE_SECONDS, with a margin (an
- * estimate disables a coin only ESTIMATE_MARGIN_PERCENT below it). Without a learned figure a
- * EUR store shows no amount and disables only what a 0.8 to 1.6 USD-per-EUR band proves.
+ * What the list says, by store currency: a USD store compares exactly. A store in another
+ * currency converts the USD figures with the rate a refusal implied (learn(), RATE_SECONDS,
+ * an estimate that disables a coin only ESTIMATE_MARGIN_PERCENT below it); without a rate a
+ * EUR store disables only what a 0.8 to 1.6 USD-per-EUR band proves and shows no amount.
  *
- * A stated figure never outlives what the fresh list says: it is stored with the USD
- * minimum it was stated against, and when the fresh list shows a LOWER USD minimum for the
- * coin (Liddie lowered it) the stated figure is dropped at once. A EUR figure that the fresh
- * USD minimum and the 0.8 to 1.6 band cannot explain (an absurd 19 999 EUR) is not used.
- * Only while the list cannot be read does a stated figure stand on its own.
+ * THE RULE: a certain below-minimum refusal from Liddie is the final word. Its record is the
+ * refused total (REFUSED_MARKER_SECONDS) and, when the refusal carried one, the minimum
+ * Liddie stated in the order currency (STATED_SECONDS), each kept with the refusal's USD
+ * minimum (its anchor) and its time. A record outranks every list read fetched BEFORE it,
+ * in every store currency (USD included). It yields only to
+ * - a list fetched AFTER it that shows a LOWER USD minimum than its anchor (Liddie lowered
+ *   the minimum; the record is deleted), or
+ * - a list fetched AFTER it that proves the cart total meets the minimum (exact in USD, the
+ *   worst rate of the band in EUR; for that total only), or
+ * - a later refusal whose USD minimum is lower than its anchor (Liddie's newer answer), or
+ * - its expiry.
+ * A stated figure without an anchor is never kept as a figure (nothing could tell when it is
+ * out of date); the refused total still is. A missing or throwing list never removes a
+ * record, and a failing cache never throws into a checkout. "After" is measured with this
+ * clock: a list stamped later than now counts as read before every record.
  *
- * When Liddie refused a total as below the minimum but no usable figure could be kept (no
- * code, another currency, an absurd figure, a lost cache write), rememberRefusal() keeps a
- * short "refused" marker with that total: a total not above it is shown as below (no
- * amount) for REFUSED_MARKER_SECONDS, unless the fresh list proves the total now meets the
- * minimum. Every key this class writes is recorded in a bounded per-store index, so forget()
- * clears every currency without guessing.
+ * Residuals by design: past MAX_INDEXED_KEYS live keys the least recently written key is
+ * deleted early; a cache that drops only the index write leaves a key forget() finds only
+ * by name (USD and EUR); a list cached stale upstream but fetched after a refusal counts as
+ * after it. Every key this class writes is recorded in a bounded, least-recently-written
+ * per-store index whose lifetime is refreshed on every write, so forget() finds every live key.
  */
 final class PublishedMinimums
 {
@@ -63,7 +69,7 @@ final class PublishedMinimums
     /** A checkout render never waits longer than this for the list, whatever the adapter asks. */
     public const MAX_TIMEOUT_SECONDS = 5.0;
 
-    /** A minimum Liddie stated in the store currency is trusted for six hours. */
+    /** A minimum Liddie stated in the store currency is kept for six hours (unless a later list shows it lowered). */
     public const STATED_SECONDS = 21600;
 
     /** A store-currency-per-USD rate learned from a refusal converts the list for twelve hours. */
@@ -72,10 +78,10 @@ final class PublishedMinimums
     /** A converted (not stated) minimum disables a coin only 2 % below it and hints up to 2 % above it. */
     public const ESTIMATE_MARGIN_PERCENT = 2;
 
-    /** A refusal without a usable figure marks that total (and smaller ones) below for thirty minutes. */
+    /** A refused total (and every smaller one) is shown as below for thirty minutes (unless a later list lets it go). */
     public const REFUSED_MARKER_SECONDS = 1800;
 
-    /** Keys the per-store index holds at most; the oldest key is deleted from the cache when it is evicted. */
+    /** Keys the per-store index holds at most; the least recently written key is deleted from the cache when it is evicted. */
     public const MAX_INDEXED_KEYS = 256;
 
     /** Rows of the list that are read at most; more is not a minimums list. */
@@ -86,6 +92,9 @@ final class PublishedMinimums
 
     /** A stated minimum above 20 000 units of the store currency is not believed (twice the USD cap, any rate in the accepted band). */
     private const MAX_STATED = '20000';
+
+    /** The index outlives every key it lists: it is rewritten with this lifetime on every write. */
+    private const INDEX_SECONDS = self::RATE_SECONDS;
 
     /** Rates in millionths; outside 0.5 to 2 store units per USD a learned rate is a lie. */
     private const RATE_SCALE = 1_000_000;
@@ -110,11 +119,8 @@ final class PublishedMinimums
 
     private readonly float $timeoutSeconds;
 
-    /** @var array<string, string>|null|false Per-instance memo of usdMinimums(); false when not read yet. */
-    private array|null|false $memo = false;
-
-    /** Whether this instance already logged an implausible stated figure (one line per render, not per coin). */
-    private bool $loggedImplausible = false;
+    /** @var array{at: int, data: array<string, string>|null}|false Per-instance memo of the list and when it was fetched; false when not read yet. */
+    private array|false $memo = false;
 
     /**
      * @param string $storeId Scopes the cache keys, so two stores (or a test run) sharing a cache never read each other's figures.
@@ -146,40 +152,7 @@ final class PublishedMinimums
      */
     public function usdMinimums(): ?array
     {
-        if ($this->memo !== false) {
-            return $this->memo;
-        }
-        $cached = $this->cachedList();
-        if ($cached !== false) {
-            return $this->memo = $cached;
-        }
-
-        return $this->refresh();
-    }
-
-    /**
-     * The list from a fresh cache entry without any request: the list, null inside the
-     * failure back-off, false when the cache holds nothing usable.
-     *
-     * @return array<string, string>|null|false
-     */
-    private function cachedList(): array|null|false
-    {
-        if ($this->memo !== false) {
-            return $this->memo;
-        }
-        $entry = $this->readEntry($this->listKey());
-        if ($entry !== null) {
-            $age = $this->now() - $entry['at'];
-            if ($entry['data'] !== null && $age < self::FRESH_SECONDS) {
-                return $entry['data'];
-            }
-            if ($entry['data'] === null && $age < self::FAILURE_BACKOFF_SECONDS) {
-                return null;
-            }
-        }
-
-        return false;
+        return $this->list()['data'];
     }
 
     /**
@@ -190,38 +163,36 @@ final class PublishedMinimums
      */
     public function refresh(): ?array
     {
+        return $this->read()['data'];
+    }
+
+    /** @return array{at: int, data: array<string, string>|null} One request; the answer is cached and memoised. */
+    private function read(): array
+    {
         $minimums = $this->fetch();
         $this->writeEntry($this->listKey(), $minimums, $minimums === null ? self::FAILURE_BACKOFF_SECONDS : self::FRESH_SECONDS);
 
-        return $this->memo = $minimums;
+        return $this->memo = ['at' => $this->now(), 'data' => $minimums];
     }
 
     /** The published USD minimum of one ticker, or the LOWEST of all when $ticker is null (the payer picks on Liddie). */
     public function usdMinimum(?string $ticker): ?string
     {
         $all = $this->usdMinimums();
-        if ($all === null) {
-            return null;
-        }
-        if ($ticker !== null) {
-            return $all[$ticker] ?? null;
-        }
-        $lowest = null;
-        foreach ($all as $value) {
-            if ($lowest === null || Decimal::compare($value, $lowest) < 0) {
-                $lowest = $value;
-            }
-        }
 
-        return $lowest;
+        return $all === null ? null : self::pick($all, $ticker);
     }
 
     /**
      * Remembers what a coded below-minimum refusal stated: the exact minimum of the coin in
      * the order currency, and the store-currency-per-USD rate implied by its two figures.
      * Both come from one Liddie answer the core already validated; anything odd is ignored.
-     * The stated figure is kept with the USD minimum it was stated against (the refusal's own
-     * USD figure, else the cached list's), so a later list showing a lower minimum drops it.
+     *
+     * The figure is kept only with its anchor, the refusal's own USD minimum (a USD figure is
+     * its own anchor): a figure without one could never be told out of date, so it is not
+     * kept (rememberRefusal() still keeps the refused total). A newer figure replaces the
+     * older one, and drops a refused-total record whose anchor is higher than its own (Liddie
+     * lowered the minimum since).
      *
      * @param string|null $ticker The ticker the payment was requested in, when the payer chose one.
      * @return bool True when the coin's stated figure was kept (written and read back).
@@ -240,29 +211,28 @@ final class PublishedMinimums
         if ($units === null || $units < 1 || $units > self::maxStatedUnits($decimals)) {
             return false;
         }
-        $usdCents = $failure->minimumUsd === null ? null : self::toUnits($failure->minimumUsd, 2, true);
-        $usdCents = $usdCents !== null && $usdCents >= 1 && $usdCents <= self::maxUsdCents() ? $usdCents : null;
-        if ($usdCents !== null && !self::plausibleStated($units, $usdCents, $currency, $decimals)) {
+        $usdCents = self::anchorCents($failure->minimumUsd);
+        $anchor = $currency === 'USD' ? ($usdCents ?? $units) : $usdCents;
+        if ($anchor !== null && !self::plausibleStated($units, $anchor, $currency, $decimals)) {
             // The refusal's two figures contradict each other: keep neither.
             return false;
         }
         $kept = false;
-        if ($ticker !== null && preg_match(self::TICKER, $ticker) === 1) {
-            $anchor = $usdCents ?? $this->cachedUsdCents($ticker);
-            $entry = ['at' => $this->now(), 'value' => $units];
-            if ($anchor !== null) {
-                $entry['usd'] = $anchor;
+        if ($ticker !== null && preg_match(self::TICKER, $ticker) === 1 && $anchor !== null) {
+            $key = $this->statedKey($ticker, $currency);
+            $this->write($key, ['at' => $this->now(), 'value' => $units, 'usd' => $anchor], self::STATED_SECONDS);
+            $kept = ($this->readFigure($key, $currency)['units'] ?? null) === $units;
+            $marker = $this->readMarker($this->markerKey($ticker, $currency), $decimals);
+            if ($kept && $marker !== null && $marker['usd'] !== null && $anchor < $marker['usd']) {
+                // A newer answer from Liddie shows a lower USD minimum than the older refusal's: it no longer stands.
+                $this->drop($this->markerKey($ticker, $currency));
             }
-            $this->write($this->statedKey($ticker, $currency), $entry, self::STATED_SECONDS);
-            $stated = $this->readStated($ticker, $currency);
-            $kept = $stated !== null && $stated['units'] === $units;
         }
-        if ($currency === 'USD' || $decimals !== 2 || $usdCents === null) {
-            return $kept;
-        }
-        $rate = intdiv($units * self::RATE_SCALE, $usdCents);
-        if ($rate >= self::RATE_MIN && $rate <= self::RATE_MAX) {
-            $this->write($this->rateKey($currency), ['at' => $this->now(), 'value' => $rate], self::RATE_SECONDS);
+        if ($currency !== 'USD' && $decimals === 2 && $usdCents !== null) {
+            $rate = intdiv($units * self::RATE_SCALE, $usdCents);
+            if (self::plausibleRate($rate, $currency)) {
+                $this->write($this->rateKey($currency), ['at' => $this->now(), 'value' => $rate], self::RATE_SECONDS);
+            }
         }
 
         return $kept;
@@ -270,10 +240,10 @@ final class PublishedMinimums
 
     /**
      * Remembers a below-minimum refusal of $total so the next checkout can disable the coin
-     * before the click: the figure Liddie stated when one can be kept (learn()), else a short
-     * "refused without a figure" marker (learnRefusedWithoutFigure()). Only a CERTAIN
-     * below-minimum refusal marks a total; a code-less one that only probably means the
-     * minimum is not marked. Never throws.
+     * before the click: the figure Liddie stated (learn()) and, for a CERTAIN refusal, the
+     * refused total itself (learnRefusedWithoutFigure(), anchored to the refusal's USD
+     * minimum). A code-less refusal that only probably means the minimum marks nothing.
+     * Never throws.
      *
      * @param string|null $ticker The coin the payment was requested in; null when the payer picks on Liddie.
      * @param string $fiatCurrency The order currency.
@@ -285,14 +255,11 @@ final class PublishedMinimums
         if ($failure->reason !== PaymentCreationFailed::BELOW_MINIMUM) {
             return false;
         }
-        $this->learn($failure, $ticker);
-        if ($this->assess($ticker, $fiatCurrency, $total)->isDisabled()) {
-            return true;
+        $kept = $this->learn($failure, $ticker);
+        if ($failure->minimumCertain) {
+            $ownFigure = $kept && strtoupper((string) $failure->minimumCurrency) === strtoupper($fiatCurrency);
+            $this->mark($ticker, $fiatCurrency, $total, $failure->minimumUsd, $ownFigure);
         }
-        if (!$failure->minimumCertain) {
-            return false;
-        }
-        $this->learnRefusedWithoutFigure($ticker, $fiatCurrency, $total);
 
         return $this->assess($ticker, $fiatCurrency, $total)->isDisabled();
     }
@@ -301,118 +268,26 @@ final class PublishedMinimums
      * Marks $total (and any smaller total) of this coin and currency as refused below the
      * minimum for REFUSED_MARKER_SECONDS, without a figure: Liddie refused it, so its minimum
      * is above it. A later, larger refusal raises the mark; a smaller one never lowers it
-     * while it lasts. A fresh list that proves the total meets the minimum overrides it.
-     * Ignored for an odd ticker, currency or total, or a total above the stated-figure cap.
+     * unless it carries a lower USD minimum (Liddie lowered it), and the older part of the
+     * mark is cut below what a list fetched after it proves enough. A stated figure the refused
+     * total already meets is out of date and is dropped. Ignored for an odd ticker, currency
+     * or total, or a total above the stated-figure cap.
      *
      * @param string|null $ticker The coin; null when the payer picks on Liddie.
+     * @param string|null $minimumUsd The refusal's USD minimum (its anchor), when it carried one.
      * @return bool True when the mark was written and read back.
      */
-    public function learnRefusedWithoutFigure(?string $ticker, string $fiatCurrency, string $total): bool
+    public function learnRefusedWithoutFigure(?string $ticker, string $fiatCurrency, string $total, ?string $minimumUsd = null): bool
     {
-        $currency = strtoupper($fiatCurrency);
-        if (preg_match(self::ISO, $currency) !== 1 || ($ticker !== null && preg_match(self::TICKER, $ticker) !== 1)) {
-            return false;
-        }
-        $decimals = Terms::fiatDecimals($currency);
-        $units = self::toUnits($total, $decimals, false);
-        if ($units === null || $units < 1 || $units > self::maxStatedUnits($decimals)) {
-            return false;
-        }
-        $key = $this->markerKey($ticker, $currency);
-        $current = $this->readValue($key, self::REFUSED_MARKER_SECONDS);
-        if ($current !== null && $current >= $units) {
-            return true;
-        }
-        $this->write($key, ['at' => $this->now(), 'value' => $units], self::REFUSED_MARKER_SECONDS);
-
-        return $this->readValue($key, self::REFUSED_MARKER_SECONDS) === $units;
+        return $this->mark($ticker, $fiatCurrency, $total, $minimumUsd, false);
     }
 
     /** The thresholds of one coin (null: the payer picks on Liddie, so the lowest minimum) in the store currency. */
     public function threshold(?string $ticker, string $fiatCurrency): MinimumThreshold
     {
-        $currency = strtoupper($fiatCurrency);
-        $decimals = Terms::fiatDecimals($currency);
-        $none = MinimumThreshold::none($currency, $decimals);
-        if (preg_match(self::ISO, $currency) !== 1) {
-            return $none;
-        }
-        $minimumUsd = $this->usdMinimum($ticker);
-        $usdCents = $minimumUsd === null ? null : self::toUnits($minimumUsd, 2, true);
-        if ($currency === 'USD') {
-            return $usdCents === null ? $none : self::exact($usdCents, $currency, $decimals);
-        }
-        if ($ticker !== null) {
-            $stated = $this->usableStated($ticker, $currency, $decimals, $usdCents);
-            if ($stated !== null) {
-                return self::exact($stated, $currency, $decimals);
-            }
-        }
-        if ($usdCents === null) {
-            return $none;
-        }
-        $rate = $decimals === 2 ? $this->readValue($this->rateKey($currency), self::RATE_SECONDS) : null;
-        if ($rate !== null && $rate >= self::RATE_MIN && $rate <= self::RATE_MAX) {
-            $estimate = intdiv($usdCents * $rate + self::RATE_SCALE - 1, self::RATE_SCALE);
+        $state = $this->state($ticker, $fiatCurrency);
 
-            $hint = intdiv($estimate * (100 + self::ESTIMATE_MARGIN_PERCENT) + 99, 100);
-
-            return new MinimumThreshold(
-                $currency,
-                $decimals,
-                Decimal::fromUnits($estimate, $decimals),
-                intdiv($estimate * (100 - self::ESTIMATE_MARGIN_PERCENT), 100),
-                $hint,
-                $hint,
-            );
-        }
-        if ($currency !== 'EUR') {
-            return $none;
-        }
-        // No figure in EUR yet: disable only what the band proves (a total under
-        // minimum / 1.6 is below even if 1 EUR were worth 1.6 USD), and show no amount. A
-        // total of minimum / 0.8 or more meets it even if 1 EUR were worth only 0.8 USD.
-        return new MinimumThreshold(
-            $currency,
-            $decimals,
-            null,
-            intdiv($usdCents * 10 + self::EUR_USD_HIGH_TENTHS - 1, self::EUR_USD_HIGH_TENTHS),
-            null,
-            intdiv($usdCents * 10 + self::EUR_USD_LOW_TENTHS - 1, self::EUR_USD_LOW_TENTHS),
-        );
-    }
-
-    /**
-     * The coin's stated figure when it may be used: always while the list is unreadable
-     * ($usdCents null); with a fresh list only when the list does not show a lower USD
-     * minimum than the one it was stated against (then it is deleted) and, for EUR, when the
-     * band can explain it.
-     */
-    private function usableStated(string $ticker, string $currency, int $decimals, ?int $usdCents): ?int
-    {
-        $stated = $this->readStated($ticker, $currency);
-        if ($stated === null) {
-            return null;
-        }
-        if ($usdCents === null) {
-            return $stated['units'];
-        }
-        if ($stated['usd'] !== null && $usdCents < $stated['usd']) {
-            $this->cache->delete($this->statedKey($ticker, $currency));
-            $this->logger->log('info', 'Liddie lowered a minimum since it was stated; the stated figure is no longer used', ['currency' => $ticker]);
-
-            return null;
-        }
-        if (!self::plausibleStated($stated['units'], $usdCents, $currency, $decimals)) {
-            if (!$this->loggedImplausible) {
-                $this->loggedImplausible = true;
-                $this->logger->log('warning', 'A stated minimum does not fit the published minimum; it is not used to disable a coin', ['currency' => $ticker]);
-            }
-
-            return null;
-        }
-
-        return $stated['units'];
+        return $state['figure'] === null ? $state['list'] : self::withFigure($state['figure'], $state);
     }
 
     /**
@@ -422,32 +297,23 @@ final class PublishedMinimums
      */
     public function assess(?string $ticker, string $fiatCurrency, string $total): MinimumHint
     {
-        $threshold = $this->threshold($ticker, $fiatCurrency);
+        $state = $this->state($ticker, $fiatCurrency);
+        $units = self::toUnits($total, $state['list']->decimals, false);
+        $figure = $state['figure'];
+        $threshold = $figure === null || ($units !== null && self::provenAfter($figure, $state, $units))
+            ? $state['list']
+            : self::withFigure($figure, $state);
         $status = self::status($threshold, $total);
-        if ($status !== MinimumCheck::BELOW && $this->refusedBefore($ticker, $threshold, $total)) {
+        $amount = $threshold->amount;
+        $marker = $state['marker'];
+        if ($status !== MinimumCheck::BELOW && $marker !== null && $units !== null && $units <= $marker['units'] && !self::provenAfter($marker, $state, $units)) {
+            // Liddie refused this total: below, and no figure the total already meets.
             $status = MinimumCheck::BELOW;
+            $amount = null;
         }
-        $line = $threshold->amount === null ? null : Terms::minimumLine($threshold->amount, $threshold->currency);
+        $line = $amount === null ? null : Terms::minimumLine($amount, $threshold->currency);
 
-        return new MinimumHint($ticker, $status, $threshold->amount, $threshold->currency, $line);
-    }
-
-    /** Whether a live "refused without a figure" marker covers $total and nothing fresh proves it now meets the minimum. */
-    private function refusedBefore(?string $ticker, MinimumThreshold $threshold, string $total): bool
-    {
-        if (preg_match(self::ISO, $threshold->currency) !== 1 || ($ticker !== null && preg_match(self::TICKER, $ticker) !== 1)) {
-            return false;
-        }
-        $units = self::toUnits($total, $threshold->decimals, false);
-        if ($units === null) {
-            return false;
-        }
-        $marked = $this->readValue($this->markerKey($ticker, $threshold->currency), self::REFUSED_MARKER_SECONDS);
-        if ($marked === null || $marked > self::maxStatedUnits($threshold->decimals) || $units > $marked) {
-            return false;
-        }
-
-        return !$threshold->provesMet($units);
+        return new MinimumHint($ticker, $status, $amount, $threshold->currency, $line);
     }
 
     /**
@@ -487,22 +353,22 @@ final class PublishedMinimums
 
     /**
      * Forgets the list and every learned figure, rate and marker of this store and
-     * environment, in every currency (uninstall, tests): every key written is in the index.
+     * environment, in every currency (uninstall, tests): every live key is in the index.
      * USD and EUR keys are also cleared by name, for entries written before the index.
      */
     public function forget(): void
     {
         foreach ($this->readIndex() as $key) {
-            $this->cache->delete($key);
+            $this->drop($key);
         }
-        $this->cache->delete($this->indexKey());
-        $this->cache->delete($this->listKey());
+        $this->drop($this->indexKey());
+        $this->drop($this->listKey());
         foreach (['USD', 'EUR'] as $currency) {
-            $this->cache->delete($this->rateKey($currency));
-            $this->cache->delete($this->markerKey(null, $currency));
+            $this->drop($this->rateKey($currency));
+            $this->drop($this->markerKey(null, $currency));
             foreach (Terms::tickers() as $ticker) {
-                $this->cache->delete($this->statedKey($ticker, $currency));
-                $this->cache->delete($this->markerKey($ticker, $currency));
+                $this->drop($this->statedKey($ticker, $currency));
+                $this->drop($this->markerKey($ticker, $currency));
             }
         }
         $this->memo = false;
@@ -548,6 +414,271 @@ final class PublishedMinimums
         return $result === [] ? null : $result;
     }
 
+    /**
+     * A plain decimal to whole minor units (a fraction beyond them rounded up for a minimum,
+     * down for a total), or null. Kept for adapters; same as Decimal::toUnits().
+     */
+    public static function toUnits(string $value, int $decimals, bool $roundUp): ?int
+    {
+        return Decimal::toUnits($value, $decimals, $roundUp);
+    }
+
+    // --- The rule ---------------------------------------------------------------------------
+
+    /**
+     * Everything assess() and threshold() need for one coin and currency: what the list says
+     * on its own, when it was fetched, and the refusal records still standing (a record a
+     * later list shows to be lowered is deleted here).
+     *
+     * @return array{list: MinimumThreshold, view: array{at: int, cents: int|null}|null, figure: array{at: int, units: int, usd: int|null}|null, marker: array{at: int, units: int, usd: int|null}|null}
+     */
+    private function state(?string $ticker, string $fiatCurrency): array
+    {
+        $currency = strtoupper($fiatCurrency);
+        $decimals = Terms::fiatDecimals($currency);
+        if (preg_match(self::ISO, $currency) !== 1) {
+            return ['list' => MinimumThreshold::none($currency, $decimals), 'view' => null, 'figure' => null, 'marker' => null];
+        }
+        $view = $this->view($this->list(), $ticker);
+        $list = $this->listThreshold($view['cents'] ?? null, $currency, $decimals);
+        if ($ticker !== null && preg_match(self::TICKER, $ticker) !== 1) {
+            return ['list' => $list, 'view' => $view, 'figure' => null, 'marker' => null];
+        }
+        $figure = null;
+        if ($ticker !== null) {
+            $figure = $this->standing($this->statedKey($ticker, $currency), $this->readFigure($this->statedKey($ticker, $currency), $currency), $view, $ticker);
+        }
+        $markerKey = $this->markerKey($ticker, $currency);
+        $marker = $this->standing($markerKey, $this->readMarker($markerKey, $decimals), $view, $ticker);
+
+        return ['list' => $list, 'view' => $view, 'figure' => $figure, 'marker' => $marker];
+    }
+
+    /**
+     * The record unless a list fetched after it shows a lower USD minimum than its anchor:
+     * then Liddie lowered the minimum and the record is deleted for good.
+     *
+     * @param array{at: int, units: int, usd: int|null}|null $record
+     * @param array{at: int, cents: int|null}|null $view
+     * @return array{at: int, units: int, usd: int|null}|null
+     */
+    private function standing(string $key, ?array $record, ?array $view, ?string $ticker): ?array
+    {
+        if ($record === null || !self::lowered($record, $view)) {
+            return $record;
+        }
+        $this->drop($key);
+        $this->logger->log('info', 'Liddie lowered a minimum since it refused a payment; that refusal no longer disables the coin', ['currency' => $ticker ?? self::ANY_COIN]);
+
+        return null;
+    }
+
+    /**
+     * @param array{at: int, units: int, usd: int|null} $record
+     * @param array{at: int, cents: int|null}|null $view
+     */
+    private static function lowered(array $record, ?array $view): bool
+    {
+        return $view !== null && $view['cents'] !== null && $record['usd'] !== null
+            && $view['at'] > $record['at'] && $view['cents'] < $record['usd'];
+    }
+
+    /**
+     * Whether a list fetched after the record proves $units meet the minimum (exactly in USD,
+     * at the worst rate of the band in EUR). Only for that total; the record stays.
+     *
+     * @param array{at: int, units: int, usd: int|null} $record
+     * @param array{list: MinimumThreshold, view: array{at: int, cents: int|null}|null, figure: mixed, marker: mixed} $state
+     */
+    private static function provenAfter(array $record, array $state, int $units): bool
+    {
+        return $state['view'] !== null && $state['view']['at'] > $record['at'] && $state['list']->provesMet($units);
+    }
+
+    /**
+     * The stated figure as the threshold, unless a list fetched after it is at least as strict
+     * (Liddie raised the minimum since): then the list.
+     *
+     * @param array{at: int, units: int, usd: int|null} $figure
+     * @param array{list: MinimumThreshold, view: array{at: int, cents: int|null}|null, figure: mixed, marker: mixed} $state
+     */
+    private static function withFigure(array $figure, array $state): MinimumThreshold
+    {
+        $list = $state['list'];
+        if ($state['view'] !== null && $state['view']['at'] > $figure['at'] && $list->belowUnits !== null && $list->belowUnits >= $figure['units']) {
+            return $list;
+        }
+
+        return self::exact($figure['units'], $list->currency, $list->decimals);
+    }
+
+    /**
+     * Writes or raises the refused-total record (see learnRefusedWithoutFigure()).
+     *
+     * @param bool $ownFigure The same refusal just stated a figure in this currency: keep it.
+     */
+    private function mark(?string $ticker, string $fiatCurrency, string $total, ?string $minimumUsd, bool $ownFigure): bool
+    {
+        $currency = strtoupper($fiatCurrency);
+        if (preg_match(self::ISO, $currency) !== 1 || ($ticker !== null && preg_match(self::TICKER, $ticker) !== 1)) {
+            return false;
+        }
+        $decimals = Terms::fiatDecimals($currency);
+        $units = self::toUnits($total, $decimals, false);
+        if ($units === null || $units < 1 || $units > self::maxStatedUnits($decimals)) {
+            return false;
+        }
+        $own = self::anchorCents($minimumUsd);
+        $anchor = $own;
+        $key = $this->markerKey($ticker, $currency);
+        $old = $this->readMarker($key, $decimals);
+        $cached = $this->cachedList();
+        $view = $cached === null ? null : $this->view($cached, $ticker);
+        if ($old !== null && !self::lowered($old, $view) && !($anchor !== null && $old['usd'] !== null && $anchor < $old['usd'])) {
+            // The older refusal still stands, except for totals a list fetched after it proves
+            // enough. Both refusals now share one record: it may be dropped for a lowered
+            // minimum only below BOTH anchors (never when either refusal had none).
+            $list = $this->listThreshold($view['cents'] ?? null, $currency, $decimals);
+            $oldUnits = $view !== null && $view['at'] > $old['at'] && $list->aboveUnits !== null ? min($old['units'], $list->aboveUnits - 1) : $old['units'];
+            $units = max($units, $oldUnits);
+            $anchor = $anchor === null || $old['usd'] === null ? null : min($anchor, $old['usd']);
+        }
+        $entry = ['at' => $this->now(), 'value' => $units];
+        if ($anchor !== null) {
+            $entry['usd'] = $anchor;
+        }
+        $this->write($key, $entry, self::REFUSED_MARKER_SECONDS);
+        if (!$ownFigure && $ticker !== null) {
+            $figure = $this->readFigure($this->statedKey($ticker, $currency), $currency);
+            if ($figure !== null && ($figure['units'] <= $units || ($own !== null && $figure['usd'] !== null && $own < $figure['usd']))) {
+                // Liddie refused a total the stated figure says is enough, or now shows a lower
+                // USD minimum than the figure's: the figure is out of date.
+                $this->drop($this->statedKey($ticker, $currency));
+            }
+        }
+
+        return ($this->readMarker($key, $decimals)['units'] ?? null) === $units;
+    }
+
+    /**
+     * What the list alone says in the store currency. aboveUnits is what the list PROVES (the
+     * exact USD figure, or the worst rate of the EUR band), never an estimate.
+     */
+    private function listThreshold(?int $usdCents, string $currency, int $decimals): MinimumThreshold
+    {
+        $none = MinimumThreshold::none($currency, $decimals);
+        if ($usdCents === null) {
+            return $none;
+        }
+        if ($currency === 'USD') {
+            return self::exact($usdCents, $currency, $decimals);
+        }
+        $bandProof = $currency === 'EUR' && $decimals === 2
+            ? intdiv($usdCents * 10 + self::EUR_USD_LOW_TENTHS - 1, self::EUR_USD_LOW_TENTHS)
+            : null;
+        $rate = $decimals === 2 ? $this->readValue($this->rateKey($currency), self::RATE_SECONDS) : null;
+        if ($rate !== null && self::plausibleRate($rate, $currency)) {
+            $estimate = intdiv($usdCents * $rate + self::RATE_SCALE - 1, self::RATE_SCALE);
+            $hint = intdiv($estimate * (100 + self::ESTIMATE_MARGIN_PERCENT) + 99, 100);
+
+            return new MinimumThreshold(
+                $currency,
+                $decimals,
+                Decimal::fromUnits($estimate, $decimals),
+                intdiv($estimate * (100 - self::ESTIMATE_MARGIN_PERCENT), 100),
+                $hint,
+                $bandProof,
+            );
+        }
+        if ($bandProof === null) {
+            return $none;
+        }
+
+        // No figure in EUR yet: disable only what the band proves (a total under
+        // minimum / 1.6 is below even if 1 EUR were worth 1.6 USD), and show no amount. A
+        // total of minimum / 0.8 or more meets it even if 1 EUR were worth only 0.8 USD.
+        return new MinimumThreshold(
+            $currency,
+            $decimals,
+            null,
+            intdiv($usdCents * 10 + self::EUR_USD_HIGH_TENTHS - 1, self::EUR_USD_HIGH_TENTHS),
+            null,
+            $bandProof,
+        );
+    }
+
+    // --- The list ---------------------------------------------------------------------------
+
+    /** @return array{at: int, data: array<string, string>|null} The list (null data when unknown) and when it was fetched. */
+    private function list(): array
+    {
+        if ($this->memo !== false) {
+            return $this->memo;
+        }
+        $cached = $this->cachedList();
+        if ($cached !== null) {
+            return $this->memo = $cached;
+        }
+
+        return $this->read();
+    }
+
+    /**
+     * The list from the memo or a fresh cache entry, without any request; null data inside the
+     * failure back-off; null when the cache holds nothing usable.
+     *
+     * @return array{at: int, data: array<string, string>|null}|null
+     */
+    private function cachedList(): ?array
+    {
+        if ($this->memo !== false) {
+            return $this->memo;
+        }
+        $entry = $this->readEntry($this->listKey());
+        if ($entry === null) {
+            return null;
+        }
+        $age = $this->now() - $entry['at'];
+        if (($entry['data'] !== null && $age < self::FRESH_SECONDS) || ($entry['data'] === null && $age < self::FAILURE_BACKOFF_SECONDS)) {
+            return $entry;
+        }
+
+        return null;
+    }
+
+    /**
+     * @param array{at: int, data: array<string, string>|null} $list
+     * @return array{at: int, cents: int|null}|null Null when the list is unknown; cents null when it does not list the coin.
+     */
+    private function view(array $list, ?string $ticker): ?array
+    {
+        if ($list['data'] === null) {
+            return null;
+        }
+        $minimum = self::pick($list['data'], $ticker);
+        // A list stamped later than this clock (a clock stepped back, or another server's
+        // clock ahead) cannot be placed after a refusal: it counts as read before every record.
+        $at = $list['at'] > $this->now() ? 0 : $list['at'];
+
+        return ['at' => $at, 'cents' => $minimum === null ? null : self::toUnits($minimum, 2, true)];
+    }
+
+    /** @param array<string, string> $all */
+    private static function pick(array $all, ?string $ticker): ?string
+    {
+        if ($ticker !== null) {
+            return $all[$ticker] ?? null;
+        }
+        $lowest = null;
+        foreach ($all as $value) {
+            if ($lowest === null || Decimal::compare($value, $lowest) < 0) {
+                $lowest = $value;
+            }
+        }
+
+        return $lowest;
+    }
+
     /** @return array<string, string>|null */
     private function fetch(): ?array
     {
@@ -575,15 +706,17 @@ final class PublishedMinimums
         return $minimums;
     }
 
+    // --- The cache (untrusted: everything read is re-validated) -----------------------------
+
     /**
-     * A cache entry of the list, re-validated (the cache is not trusted): null when absent,
-     * malformed, foreign or stamped in the future.
+     * A cache entry of the list, re-validated: null when absent, malformed, foreign or
+     * stamped in the future.
      *
      * @return array{at: int, data: array<string, string>|null}|null
      */
     private function readEntry(string $key): ?array
     {
-        $decoded = $this->decode($this->cache->get($key));
+        $decoded = $this->decode($this->fetchRaw($key));
         if ($decoded === null) {
             return null;
         }
@@ -613,10 +746,10 @@ final class PublishedMinimums
         $this->store($key, $data === null ? ['at' => $this->now(), 'failed' => true] : ['at' => $this->now(), 'data' => $data], $ttl);
     }
 
-    /** A learned whole number still within its lifetime, or null. */
+    /** A learned rate still within its lifetime, or null. */
     private function readValue(string $key, int $lifetime): ?int
     {
-        $decoded = $this->decode($this->cache->get($key));
+        $decoded = $this->decode($this->fetchRaw($key));
         $value = $decoded['value'] ?? null;
         if ($decoded === null || !\is_int($value) || $value < 1 || $this->now() - $decoded['at'] >= $lifetime) {
             return null;
@@ -626,63 +759,64 @@ final class PublishedMinimums
     }
 
     /**
-     * The stated figure of a coin (re-validated, within its lifetime and the cap) with the
-     * USD cents it was stated against, when known.
+     * A stated figure within its lifetime and the cap, with the anchor it REQUIRES and that
+     * its two figures agree with (a forged or pre-anchor entry is not believed).
      *
-     * @return array{units: int, usd: int|null}|null
+     * @return array{at: int, units: int, usd: int|null}|null
      */
-    private function readStated(string $ticker, string $currency): ?array
+    private function readFigure(string $key, string $currency): ?array
     {
-        $decoded = $this->decode($this->cache->get($this->statedKey($ticker, $currency)));
+        $decimals = Terms::fiatDecimals($currency);
+        $record = $this->readRecord($key, self::STATED_SECONDS, $decimals);
+        if ($record === null || $record['usd'] === null || !self::plausibleStated($record['units'], $record['usd'], $currency, $decimals)) {
+            return null;
+        }
+
+        return $record;
+    }
+
+    /** @return array{at: int, units: int, usd: int|null}|null A refused total within its lifetime and the cap; its anchor when valid. */
+    private function readMarker(string $key, int $decimals): ?array
+    {
+        return $this->readRecord($key, self::REFUSED_MARKER_SECONDS, $decimals);
+    }
+
+    /** @return array{at: int, units: int, usd: int|null}|null */
+    private function readRecord(string $key, int $lifetime, int $decimals): ?array
+    {
+        $decoded = $this->decode($this->fetchRaw($key));
         $units = $decoded['value'] ?? null;
-        if ($decoded === null || !\is_int($units) || $units < 1 || $this->now() - $decoded['at'] >= self::STATED_SECONDS
-            || $units > self::maxStatedUnits(Terms::fiatDecimals($currency))) {
+        if ($decoded === null || !\is_int($units) || $units < 1 || $units > self::maxStatedUnits($decimals) || $this->now() - $decoded['at'] >= $lifetime) {
             return null;
         }
         $usd = $decoded['usd'];
 
-        return ['units' => $units, 'usd' => \is_int($usd) && $usd >= 1 && $usd <= self::maxUsdCents() ? $usd : null];
-    }
-
-    /** The USD cents of one coin from the cached list, without a request; null when not cached. */
-    private function cachedUsdCents(string $ticker): ?int
-    {
-        $list = $this->cachedList();
-        $minimum = \is_array($list) ? ($list[$ticker] ?? null) : null;
-
-        return $minimum === null ? null : self::toUnits($minimum, 2, true);
+        return ['at' => $decoded['at'], 'units' => $units, 'usd' => \is_int($usd) && $usd >= 1 && $usd <= self::maxUsdCents() ? $usd : null];
     }
 
     /**
-     * Writes a learned entry and records its key in the index, so forget() can find it.
+     * Writes a learned entry and records its key as the most recently written in the index,
+     * whose lifetime is refreshed, so forget() finds every live key.
      *
      * @param array<string, mixed> $entry
      */
     private function write(string $key, array $entry, int $ttl): void
     {
         $this->store($key, $entry, $ttl);
-        $this->index($key);
-    }
-
-    private function index(string $key): void
-    {
-        $keys = $this->readIndex();
-        if (\in_array($key, $keys, true)) {
-            return;
-        }
+        $keys = array_values(array_filter($this->readIndex(), static fn (string $indexed): bool => $indexed !== $key));
         $keys[] = $key;
         while (\count($keys) > self::MAX_INDEXED_KEYS) {
             // Evicted from the index means deleted from the cache: forget() never misses a key.
             $evicted = array_shift($keys);
-            $this->cache->delete($evicted);
+            $this->drop($evicted);
         }
-        $this->store($this->indexKey(), ['at' => $this->now(), 'keys' => $keys], self::RATE_SECONDS);
+        $this->store($this->indexKey(), ['at' => $this->now(), 'keys' => $keys], self::INDEX_SECONDS);
     }
 
-    /** @return list<string> The keys recorded for this store and environment; anything malformed is dropped. */
+    /** @return list<string> The keys recorded for this store and environment, least recently written first; anything malformed is dropped. */
     private function readIndex(): array
     {
-        $keys = $this->decode($this->cache->get($this->indexKey()))['keys'] ?? null;
+        $keys = $this->decode($this->fetchRaw($this->indexKey()))['keys'] ?? null;
         if (!\is_array($keys)) {
             return [];
         }
@@ -695,6 +829,28 @@ final class PublishedMinimums
         }
 
         return \array_slice($valid, -self::MAX_INDEXED_KEYS);
+    }
+
+    /** A cache read that never throws into a checkout: a failing backend reads as empty. */
+    private function fetchRaw(string $key): ?string
+    {
+        try {
+            return $this->cache->get($key);
+        } catch (\Throwable $e) {
+            $this->logger->log('warning', 'Could not read the Liddie minimum orders cache', ['exception' => $e::class]);
+
+            return null;
+        }
+    }
+
+    /** A cache delete that never throws into a checkout. */
+    private function drop(string $key): void
+    {
+        try {
+            $this->cache->delete($key);
+        } catch (\Throwable $e) {
+            $this->logger->log('warning', 'Could not clear a Liddie minimum orders cache entry', ['exception' => $e::class]);
+        }
     }
 
     /** @param array<string, mixed> $entry */
@@ -775,13 +931,25 @@ final class PublishedMinimums
         return new MinimumThreshold($currency, $decimals, Decimal::fromUnits($units, $decimals), $units, $units, $units);
     }
 
+    /** A refusal's USD minimum in cents when it is a sane figure, else null. */
+    private static function anchorCents(?string $minimumUsd): ?int
+    {
+        $cents = $minimumUsd === null ? null : self::toUnits($minimumUsd, 2, true);
+
+        return $cents !== null && $cents >= 1 && $cents <= self::maxUsdCents() ? $cents : null;
+    }
+
     /**
-     * Whether a stated minimum ($units in the store currency) can be explained by the USD
-     * minimum $usdCents. EUR must fit the 0.8 to 1.6 USD-per-EUR band (one cent of rounding
-     * either way); for other currencies the core knows no band and accepts it.
+     * Whether a stated minimum ($units in the store currency) can be explained by its USD
+     * anchor $usdCents: USD must equal it (one cent of rounding), EUR must fit the 0.8 to 1.6
+     * USD-per-EUR band (one cent of rounding either way); for other currencies the core knows
+     * no band and accepts it.
      */
     private static function plausibleStated(int $units, int $usdCents, string $currency, int $decimals): bool
     {
+        if ($currency === 'USD') {
+            return abs($units - $usdCents) <= 1;
+        }
         if ($currency !== 'EUR' || $decimals !== 2) {
             return true;
         }
@@ -792,12 +960,17 @@ final class PublishedMinimums
     }
 
     /**
-     * A plain decimal to whole minor units (a fraction beyond them rounded up for a minimum,
-     * down for a total), or null. Kept for adapters; same as Decimal::toUnits().
+     * A store-currency-per-USD rate (millionths) worth converting with: 0.5 to 2 in general,
+     * and in EUR only inside the 0.8 to 1.6 USD-per-EUR band (0.625 to 1.25 EUR per USD), so
+     * an estimate can never disable a total the band proves meets the minimum.
      */
-    public static function toUnits(string $value, int $decimals, bool $roundUp): ?int
+    private static function plausibleRate(int $rate, string $currency): bool
     {
-        return Decimal::toUnits($value, $decimals, $roundUp);
+        if ($currency === 'EUR') {
+            return $rate * self::EUR_USD_HIGH_TENTHS >= self::RATE_SCALE * 10 && $rate * self::EUR_USD_LOW_TENTHS <= self::RATE_SCALE * 10;
+        }
+
+        return $rate >= self::RATE_MIN && $rate <= self::RATE_MAX;
     }
 
     private static function maxStatedUnits(int $decimals): int
