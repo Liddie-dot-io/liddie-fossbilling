@@ -14,13 +14,16 @@ declare(strict_types=1);
 
 use LiddieFOSSBilling\Checkout\CheckoutFlow;
 use LiddieFOSSBilling\Checkout\CheckoutRenderer;
+use LiddieFOSSBilling\Checkout\CheckoutView;
 use LiddieFOSSBilling\Checkout\CoinCatalogue;
 use LiddieFOSSBilling\Config\GatewayConfig;
+use LiddieFOSSBilling\I18n\Text;
 use LiddieFOSSBilling\Ipn\IpnProcessor;
 use LiddieFOSSBilling\LiddieGateway;
 use LiddieFOSSBilling\Platform\FossFactory;
 use LiddieFOSSBilling\Platform\FossTransactions;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Domain\CheckoutUrls;
+use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Service\PaymentCreationFailed;
 
 require_once __DIR__ . '/lib/bootstrap.php';
 
@@ -35,19 +38,28 @@ class Payment_Adapter_Liddie implements FOSSBilling\InjectionAwareInterface
     /** @var array<array-key, mixed> */
     private array $config;
 
+    /** @var list<string> Configuration problems (empty when the gateway is usable). */
+    private array $problems;
+
     /**
-     * FOSSBilling builds the adapter for every payment request and when the gateway is saved
-     * as enabled. A gateway that cannot work is refused here, with a precise reason for the
-     * merchant; the 503 code makes a webhook that arrives meanwhile be retried by Liddie.
+     * FOSSBilling builds the adapter in two situations:
      *
-     * @param array<array-key, mixed> $config
+     * - Saving the gateway settings (ServicePayGateway::validateGatewayConfig, a config without
+     *   gateway_id): a gateway that cannot work is refused here, with every problem for the
+     *   merchant, so the settings are not saved.
+     * - Every payment page and IPN request (a config with gateway_id): the problems are NOT
+     *   thrown here, because the payment page would show the merchant's setup details to the
+     *   payer. The payer gets a generic text, the details are logged, and an IPN request
+     *   answers 503 so Liddie retries the webhook later.
+     *
+     * @param mixed $config FOSSBilling passes an array; anything else counts as empty.
      */
     public function __construct($config)
     {
         $this->config = is_array($config) ? $config : [];
-        $problems = GatewayConfig::problems($this->config);
-        if ($problems !== []) {
-            throw new Payment_Exception('The Liddie payment gateway is not fully configured: :problems', [':problems' => implode(' ', array_map(static fn (string $p): string => __trans($p), $problems))], 503);
+        $this->problems = GatewayConfig::problems($this->config);
+        if ($this->problems !== [] && !isset($this->config['gateway_id'])) {
+            throw new Payment_Exception(self::problemSummary($this->problems), null, 503);
         }
     }
 
@@ -135,15 +147,18 @@ class Payment_Adapter_Liddie implements FOSSBilling\InjectionAwareInterface
             throw new Payment_Exception('Invoice not found', null, 404);
         }
 
-        $requested = $this->requestedCoin();
-        $returnUrl = is_string($this->config['redirect_url'] ?? null) ? $this->config['redirect_url'] : '';
-        $cancelUrl = is_string($this->config['invoice_url'] ?? null) ? $this->config['invoice_url'] : $returnUrl;
-        $urls = new CheckoutUrls($returnUrl, $cancelUrl);
-        $view = (new CheckoutFlow($gateway))->view($invoiceId, $requested, $urls, $this->requestedSwitchToken());
+        if ($this->problems !== []) {
+            $this->logProblems();
+            $view = new CheckoutView(CheckoutView::REFUSED, [], null, Text::forCreationFailure(new PaymentCreationFailed(PaymentCreationFailed::NOT_CONFIGURED, 'not configured')), 'danger', null, false, PaymentCreationFailed::NOT_CONFIGURED);
+        } else {
+            $returnUrl = is_string($this->config['redirect_url'] ?? null) ? $this->config['redirect_url'] : '';
+            $cancelUrl = is_string($this->config['invoice_url'] ?? null) ? $this->config['invoice_url'] : $returnUrl;
+            $view = (new CheckoutFlow($gateway))->view($invoiceId, $this->requestedCoin(), new CheckoutUrls($returnUrl, $cancelUrl), $this->requestedSwitchToken(), FossFactory::moduleActive($this->di()));
+        }
 
         $renderer = new CheckoutRenderer(
-            rtrim($this->di['tools']->url('/library/Payment/Adapter/Liddie/assets'), '/') . '/',
-            $this->di['url']->link('invoice/banklink/' . $invoice->hash . '/' . (int) ($this->config['gateway_id'] ?? 0)),
+            rtrim($this->di()['tools']->url('/library/Payment/Adapter/Liddie/assets'), '/') . '/',
+            $this->di()['url']->link('invoice/banklink/' . $invoice->hash . '/' . (int) ($this->config['gateway_id'] ?? 0)),
             $invoice->total,
             $invoice->currency,
             (bool) ($this->config['auto_redirect'] ?? false),
@@ -161,6 +176,10 @@ class Payment_Adapter_Liddie implements FOSSBilling\InjectionAwareInterface
     public function processTransaction($api_admin, $id, $data, $gateway_id): void
     {
         $transactionId = (int) $id;
+        if ($this->problems !== []) {
+            $this->logProblems();
+            throw new Payment_Exception('The Liddie payment gateway is not fully configured; the notification will be retried', null, 503);
+        }
         $gateway = $this->gateway();
         $result = (new IpnProcessor($gateway))->process($transactionId, is_array($data) ? $data : []);
         (new FossTransactions($gateway->database()))->record($transactionId, $result);
@@ -176,11 +195,38 @@ class Payment_Adapter_Liddie implements FOSSBilling\InjectionAwareInterface
 
     private function gateway(): LiddieGateway
     {
-        if ($this->di === null) {
-            throw new Payment_Exception('The Liddie payment gateway is not initialised', null, 503);
+        return $this->gateway ??= FossFactory::gateway($this->di(), $this->config);
+    }
+
+    private function di(): Pimple\Container
+    {
+        return $this->di ?? throw new Payment_Exception('The Liddie payment gateway is not initialised', null, 503);
+    }
+
+    /** The merchant's setup problems, for the FOSSBilling log (the admin page lists them too). */
+    private function logProblems(): void
+    {
+        // Box_Log provides its levels through __call, so method_exists() would be false.
+        $logger = $this->di['logger'] ?? null;
+        if (is_object($logger) && is_callable([$logger, 'err'])) {
+            $logger->err('Liddie: the payment gateway is not fully configured, so payers cannot pay with it: ' . implode(' ', $this->problems));
+        }
+    }
+
+    /**
+     * Every problem as one short numbered sentence each (FOSSBilling shows the refusal in one
+     * toast, which keeps no line breaks).
+     *
+     * @param list<string> $problems
+     */
+    public static function problemSummary(array $problems): string
+    {
+        $items = [];
+        foreach ($problems as $index => $problem) {
+            $items[] = '(' . ($index + 1) . ') ' . __trans($problem);
         }
 
-        return $this->gateway ??= FossFactory::gateway($this->di, $this->config);
+        return __trans('The Liddie settings were not saved.') . ' ' . implode(' ', $items);
     }
 
     /** The coin the payer picked on the payment page (validated against the store's list later). */

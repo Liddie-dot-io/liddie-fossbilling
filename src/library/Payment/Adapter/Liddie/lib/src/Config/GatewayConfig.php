@@ -7,6 +7,7 @@ namespace LiddieFOSSBilling\Config;
 use LiddieFOSSBilling\Checkout\CoinCatalogue;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Api\ApiFactory;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Api\ApiFailure;
+use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Api\ApiFailureKind;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Domain\Environment;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Domain\Settings;
 
@@ -88,13 +89,21 @@ final class GatewayConfig
         $problems = [];
         if ($parsed->apiKey === '') {
             $problems[] = $parsed->environment === Environment::Sandbox
-                ? 'Enter the sandbox API key (lid_test_...) or turn off test mode.'
-                : 'Enter the live API key (lid_live_...) or turn on test mode.';
+                ? 'Enter the sandbox API key (lid_test_...), or turn off Enable Test Mode.'
+                : 'Enter the live API key (lid_live_...), or turn on Enable Test Mode.';
         } else {
             try {
                 ApiFactory::assertKeyShape($parsed->environment, $parsed->apiKey);
             } catch (ApiFailure $e) {
-                $problems[] = $e->getMessage() . '.';
+                // In FOSSBilling's own words (Enable Test Mode), not the core's generic "environment".
+                $problems[] = match ($e->kind) {
+                    ApiFailureKind::WrongEnvironment => $parsed->environment === Environment::Sandbox
+                        ? 'The sandbox API key field holds a live key (lid_live_...). Enable Test Mode is on: paste a lid_test_ key.'
+                        : 'The live API key field holds a sandbox key (lid_test_...). Enable Test Mode is off: paste a lid_live_ key.',
+                    default => $parsed->environment === Environment::Sandbox
+                        ? 'The sandbox API key is malformed: it must start with lid_test_ and contain no spaces or hidden characters.'
+                        : 'The live API key is malformed: it must start with lid_live_ and contain no spaces or hidden characters.',
+                };
             }
         }
         if ($parsed->webhookSecret === '') {

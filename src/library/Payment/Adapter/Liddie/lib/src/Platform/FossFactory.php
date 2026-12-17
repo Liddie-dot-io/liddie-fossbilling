@@ -66,6 +66,25 @@ final class FossFactory
         ];
     }
 
+    /**
+     * Whether the Liddie module (the scheduled payment check, the admin page) is active. A
+     * missing row means it was deactivated or never activated. A failed read counts as
+     * active: payments must not stop because of a transient database problem (the checkout
+     * itself would fail on the same database anyway).
+     *
+     * @param \ArrayAccess<string, mixed> $di
+     */
+    public static function moduleActive(\ArrayAccess $di): bool
+    {
+        try {
+            $row = self::database($di)->fetchRow('SELECT status FROM extension WHERE type = ? AND name = ? LIMIT 1', ['mod', 'liddie']);
+        } catch (\PDOException | \RuntimeException) {
+            return true;
+        }
+
+        return ($row['status'] ?? null) === 'installed';
+    }
+
     /** @param \ArrayAccess<string, mixed> $di */
     public static function database(\ArrayAccess $di): Database
     {

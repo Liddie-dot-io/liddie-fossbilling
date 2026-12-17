@@ -31,10 +31,16 @@ final class FossLogger implements Logger
                 default => (string) $value,
             };
         }
-        $method = self::LEVELS[$level] ?? 'info';
-        $callable = [$this->sink, $method];
-        if (\is_callable($callable)) {
-            $callable($line);
+        foreach ([self::LEVELS[$level], 'info'] as $method) {
+            $callable = [$this->sink, $method];
+            if (\is_callable($callable)) {
+                $callable($line);
+
+                return;
+            }
         }
+        // A logger without the expected methods (a FOSSBilling change): keep the line in the
+        // PHP error log rather than dropping it.
+        error_log('[' . $level . '] ' . $line);
     }
 }

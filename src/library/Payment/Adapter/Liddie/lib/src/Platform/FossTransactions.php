@@ -20,7 +20,7 @@ final class FossTransactions
     public function record(int $transactionId, IpnResult $result): void
     {
         $this->db->execute(
-            'UPDATE transaction SET status = CASE WHEN status = ? THEN status ELSE ? END, note = ?, error = ?, error_code = ?, '
+            'UPDATE `transaction` SET status = CASE WHEN status = ? THEN status ELSE ? END, note = ?, error = ?, error_code = ?, '
             . 'invoice_id = COALESCE(invoice_id, ?), txn_id = COALESCE(txn_id, ?), updated_at = ? WHERE id = ?',
             [
                 'processed',
