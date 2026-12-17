@@ -21,6 +21,14 @@ use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Service\WebhookResponse;
  */
 final class IpnProcessor
 {
+    /**
+     * A payer return reads the payment back at most once per this many seconds per invoice.
+     * The return URL is reachable by anyone holding the invoice link, and every read-back
+     * spends the merchant-wide API rate limit that webhooks and checkouts of other customers
+     * share. The webhook and the scheduled check settle the invoice in any case.
+     */
+    public const RETURN_COOLDOWN_SECONDS = 15;
+
     public function __construct(private readonly LiddieGateway $gateway)
     {
     }
@@ -96,6 +104,19 @@ final class IpnProcessor
         }
 
         $orders = $this->gateway->orders();
+        $before = $orders->find((string) $invoiceId);
+        if ($before === null || $before->paymentIds === []) {
+            return IpnResult::handled(IpnResult::KIND_RETURN, 'Payer returned from the Liddie checkout; this invoice has no Liddie payment, so nothing was read back.', $invoiceId, null);
+        }
+        if (!$orders->claimReturnCheck($invoiceId, self::RETURN_COOLDOWN_SECONDS)) {
+            return IpnResult::handled(
+                IpnResult::KIND_RETURN,
+                sprintf('Payer returned from the Liddie checkout; the payment was read back less than %d seconds ago, so it was not read again (the webhook and the scheduled check continue).', self::RETURN_COOLDOWN_SECONDS),
+                $invoiceId,
+                $before->latestPaymentId(),
+            );
+        }
+
         $orders->useTransaction($transactionId);
         try {
             $status = $this->gateway->core()->returnHandler()->handle((string) $invoiceId);

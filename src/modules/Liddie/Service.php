@@ -13,6 +13,7 @@ namespace Box\Mod\Liddie;
 use FOSSBilling\InjectionAwareInterface;
 use LiddieFOSSBilling\Admin\Dashboard;
 use LiddieFOSSBilling\Admin\Maintenance;
+use LiddieFOSSBilling\Admin\StoreAlerts;
 use LiddieFOSSBilling\Db\Schema;
 use LiddieFOSSBilling\LiddieGateway;
 use LiddieFOSSBilling\Platform\FossFactory;
@@ -98,17 +99,24 @@ class Service implements InjectionAwareInterface
     }
 
     /**
-     * @return array{ok: bool, status: string, message: string, httpStatus: ?int, secret: string}
+     * The key check, plus what the store's setup will make Liddie refuse even with a valid
+     * key: invoice currencies Liddie does not take, and refusals already recorded (an invoice
+     * currency that is not the account's display currency). A valid key with such a problem
+     * answers ok with warnings, never a plain "Connected".
+     *
+     * @return array{ok: bool, status: string, message: string, httpStatus: ?int, secret: string, warnings: list<string>}
      */
     public function testConnection(): array
     {
-        $primary = FossFactory::primaryGateway($this->requireDi());
+        $di = $this->requireDi();
+        $primary = FossFactory::primaryGateway($di);
         if ($primary === null) {
-            return ['ok' => false, 'status' => 'not_installed', 'message' => __trans('Install the Liddie payment gateway first (Settings, Payment gateways).'), 'httpStatus' => null, 'secret' => 'missing'];
+            return ['ok' => false, 'status' => 'not_installed', 'message' => __trans('Install the Liddie payment gateway first (Settings, Payment gateways).'), 'httpStatus' => null, 'secret' => 'missing', 'warnings' => []];
         }
-        $gateway = FossFactory::gateway($this->requireDi(), $primary['config']);
+        $gateway = FossFactory::gateway($di, $primary['config']);
         $config = $gateway->config();
         $report = $gateway->core()->connectionTester()->test($config->environment, $config->apiKey(), $config->webhookSecret());
+        $warnings = $report->ok() ? $this->setupWarnings((int) $primary['id']) : [];
 
         return [
             'ok' => $report->ok(),
@@ -116,7 +124,63 @@ class Service implements InjectionAwareInterface
             'message' => self::connectionMessage($report->status),
             'httpStatus' => $report->httpStatus,
             'secret' => $report->webhookSecret,
+            'warnings' => $warnings,
         ];
+    }
+
+    /**
+     * Setup problems that make Liddie refuse payments with a valid key. Plain text; the
+     * admin page escapes it.
+     *
+     * @return list<string>
+     */
+    public function setupWarnings(int $gatewayId): array
+    {
+        $db = FossFactory::database($this->requireDi());
+        $warnings = [];
+        foreach ((new StoreAlerts($db, new \LiddieFOSSBilling\Vendor\Liddie\PluginCore\Support\SystemClock()))->all() as $alert) {
+            $warnings[] = self::alertMessage($alert);
+        }
+
+        $default = $db->fetchRow('SELECT code FROM currency WHERE is_default = 1 ORDER BY id ASC LIMIT 1');
+        $defaultCode = \is_string($default['code'] ?? null) ? strtoupper($default['code']) : null;
+        $row = $db->fetchRow('SELECT accepted_currencies FROM pay_gateway WHERE id = ?', [$gatewayId]);
+        $accepted = json_decode(\is_string($row['accepted_currencies'] ?? null) ? $row['accepted_currencies'] : '', true);
+        $offered = \is_array($accepted) && $accepted !== [] ? array_values(array_filter($accepted, 'is_string')) : ($defaultCode !== null ? [$defaultCode] : []);
+        $unsupported = array_values(array_diff(array_map('strtoupper', $offered), \LiddieFOSSBilling\Vendor\Liddie\PluginCore\Service\PaymentCreator::SUPPORTED_FIAT));
+        if ($unsupported !== []) {
+            $warnings[] = strtr(__trans('Liddie takes invoices in USD or EUR only. Invoices in :currencies cannot be paid with Liddie: remove them from the accepted currencies of the Liddie gateway.'), [':currencies' => implode(', ', $unsupported)]);
+        }
+        if (\count(array_intersect(array_map('strtoupper', $offered), \LiddieFOSSBilling\Vendor\Liddie\PluginCore\Service\PaymentCreator::SUPPORTED_FIAT)) > 1) {
+            $warnings[] = __trans('The Liddie gateway accepts invoices in both USD and EUR. Liddie only takes invoices in your Liddie display currency: set the accepted currencies of the Liddie gateway to that one currency.');
+        }
+
+        return $warnings;
+    }
+
+    /**
+     * @param array{kind: string, invoiceId: int, invoiceCurrency: ?string, displayCurrency: ?string, failure: ?string, at: string} $alert
+     */
+    public static function alertMessage(array $alert): string
+    {
+        if ($alert['kind'] === StoreAlerts::KIND_CURRENCY) {
+            $text = $alert['displayCurrency'] !== null
+                ? __trans('Liddie refused to start a payment for invoice #:invoice (:time UTC): the invoice is in :invoice_currency, but your Liddie display currency is :display_currency. Every invoice in :invoice_currency will be refused. Change the display currency in the Liddie dashboard, or set the accepted currencies of the Liddie gateway to :display_currency.')
+                : __trans('Liddie refused to start a payment for invoice #:invoice (:time UTC): the invoice is in :invoice_currency, which is not your Liddie display currency. Every invoice in :invoice_currency will be refused. Change the display currency in the Liddie dashboard, or limit the accepted currencies of the Liddie gateway to your display currency.');
+
+            return strtr($text, [
+                ':invoice_currency' => (string) $alert['invoiceCurrency'],
+                ':display_currency' => (string) $alert['displayCurrency'],
+                ':invoice' => (string) $alert['invoiceId'],
+                ':time' => $alert['at'],
+            ]);
+        }
+
+        return strtr(__trans('Liddie refused to start a payment for invoice #:invoice (:time UTC) because of the store setup (:reason). Run Test connection and check the API key, its permissions and the environment.'), [
+            ':invoice' => (string) $alert['invoiceId'],
+            ':time' => $alert['at'],
+            ':reason' => $alert['failure'] ?? 'unknown',
+        ]);
     }
 
     /**
@@ -150,6 +214,10 @@ class Service implements InjectionAwareInterface
                 'webhook_url' => rtrim((string) SYSTEM_URL, '/') . '/ipn.php?gateway_id=' . $primary['id'],
                 'count' => $primary['count'],
             ],
+            'warnings' => $primary === null ? [] : $this->setupWarnings((int) $primary['id']),
+            // PHP-FPM / FastCGI: FOSSBilling's ipn.php answers 200 to a JSON webhook before the
+            // gateway runs, so a webhook that could not be completed is not redelivered.
+            'fastcgi' => \function_exists('fastcgi_finish_request'),
             'counts' => $dashboard->counts(),
             'recent' => $dashboard->recent(),
             'last_cron' => $di['mod_service']('system')->getParamValue('last_cron_exec'),

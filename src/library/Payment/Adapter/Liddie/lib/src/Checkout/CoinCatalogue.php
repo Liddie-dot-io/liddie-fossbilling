@@ -58,6 +58,14 @@ final class CoinCatalogue
     }
 
     /** Short symbol shown on the coin tile ("USDT", "ETH"). */
+    /** "USDT (Tron)": the symbol with its network, for sentences; the bare ticker when unknown. */
+    public static function label(string $ticker): string
+    {
+        $coin = self::COINS[$ticker] ?? null;
+
+        return $coin === null ? $ticker : self::symbol($ticker) . ' (' . $coin['network'] . ')';
+    }
+
     public static function symbol(string $ticker): string
     {
         return explode('_', $ticker)[0];

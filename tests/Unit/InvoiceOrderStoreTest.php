@@ -151,4 +151,103 @@ final class InvoiceOrderStoreTest extends TestCase
         self::assertSame(7, $this->store->invoiceOfPayment(Fixtures::PAYMENT));
         self::assertNull($this->store->invoiceOfPayment(Fixtures::PAYMENT_2));
     }
+
+    /** @return iterable<string, array{0: string}> */
+    public static function notUnpaidStatuses(): iterable
+    {
+        yield 'cancelled' => [InvoiceSnapshot::CANCELED];
+        yield 'refunded' => [InvoiceSnapshot::REFUNDED];
+        yield 'paid by credits or an administrator' => [InvoiceSnapshot::PAID];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('notUnpaidStatuses')]
+    public function testASettledPaymentForAnInvoiceThatIsNoLongerUnpaidIsNeverCreditedAndIsFlaggedForReview(string $status): void
+    {
+        $this->store->attachPayment('7', Fixtures::PAYMENT);
+        $this->h->billing->setStatus(Fixtures::INVOICE, $status);
+
+        self::assertFalse($this->store->markPaid('7', Fixtures::PAYMENT));
+        self::assertFalse($this->store->markPaid('7', Fixtures::PAYMENT), 'A replay changes nothing either');
+
+        self::assertSame(0, $this->h->billing->credits(Fixtures::INVOICE));
+        $row = $this->h->row();
+        self::assertSame(InvoiceOrderStore::STATE_PENDING, $row['state'] ?? null);
+        self::assertSame(0, Row::int($row['paid_transitions'] ?? 1));
+        self::assertSame(1, Row::int($row['needs_review'] ?? 0));
+        $notes = $this->h->db->fetchAll('SELECT note FROM liddie_note WHERE invoice_id = 7');
+        self::assertCount(1, $notes, 'One review note, not one per delivery');
+        self::assertStringContainsString('was not credited', Row::str($notes[0]['note']));
+        self::assertStringContainsString($status, Row::str($notes[0]['note']));
+    }
+
+    public function testTheTransitionStoresTheVerifiedTotalAndCurrency(): void
+    {
+        $this->store->attachPayment('7', Fixtures::PAYMENT);
+
+        self::assertTrue($this->store->markPaid('7', Fixtures::PAYMENT));
+
+        self::assertSame('49.90', $this->h->row()['paid_amount'] ?? null);
+        self::assertSame('USD', $this->h->row()['paid_currency'] ?? null);
+        self::assertSame('49.90', $this->h->billing->applied[0]['verifiedTotal']);
+        self::assertSame('USD', $this->h->billing->applied[0]['verifiedCurrency']);
+    }
+
+    public function testAnInvoiceEditedBetweenAFailedCreditAndItsRetryIsNotCreditedWithTheNewTotal(): void
+    {
+        $this->store->attachPayment('7', Fixtures::PAYMENT);
+        $this->h->billing->failNext = 1;
+        try {
+            $this->store->markPaid('7', Fixtures::PAYMENT);
+            self::fail('The FOSSBilling failure must propagate');
+        } catch (\RuntimeException) {
+        }
+        // An administrator edits the invoice items before the retry.
+        $this->h->billing->setTotal(Fixtures::INVOICE, '99.00');
+
+        self::assertFalse($this->store->completeFulfilment(Fixtures::INVOICE));
+
+        self::assertSame(0, $this->h->billing->credits(Fixtures::INVOICE));
+        $row = $this->h->row();
+        self::assertSame(InvoiceOrderStore::STATE_ON_HOLD, $row['state'] ?? null);
+        self::assertNull($row['paid_by_payment_id'] ?? null);
+        self::assertSame(0, Row::int($row['paid_transitions'] ?? 1));
+        self::assertSame(1, Row::int($row['needs_review'] ?? 0));
+        self::assertSame([], $this->store->dueFulfilments(), 'Nothing is left due: the merchant reviews it');
+        self::assertSame(OrderState::OnHold, $this->store->find('7')?->state);
+    }
+
+    public function testAnInvoiceCancelledBetweenAFailedCreditAndItsRetryIsReleasedForReview(): void
+    {
+        $this->store->attachPayment('7', Fixtures::PAYMENT);
+        $this->h->billing->failNext = 1;
+        try {
+            $this->store->markPaid('7', Fixtures::PAYMENT);
+            self::fail('The FOSSBilling failure must propagate');
+        } catch (\RuntimeException) {
+        }
+        $this->h->billing->setStatus(Fixtures::INVOICE, InvoiceSnapshot::CANCELED);
+
+        // The webhook redelivery of the same payment.
+        self::assertFalse($this->store->markPaid('7', Fixtures::PAYMENT));
+
+        self::assertSame(0, $this->h->billing->credits(Fixtures::INVOICE));
+        self::assertSame(1, Row::int($this->h->row()['needs_review'] ?? 0));
+        self::assertSame(OrderState::Other, $this->store->find('7')?->state);
+    }
+
+    public function testColumnsAddedAfterTheFirstReleaseAreAddedToAnExistingInstall(): void
+    {
+        $db = new \LiddieFOSSBilling\Db\PdoDatabase(new \PDO('sqlite::memory:'));
+        // The 0.1.0 table, without the later columns.
+        $db->execute('CREATE TABLE liddie_invoice (invoice_id INTEGER NOT NULL PRIMARY KEY, gateway_id INTEGER NULL, state TEXT NOT NULL DEFAULT \'pending\', paid_by_payment_id TEXT NULL, paid_transitions INTEGER NOT NULL DEFAULT 0, needs_review INTEGER NOT NULL DEFAULT 0, fulfilment TEXT NOT NULL DEFAULT \'none\', fb_transaction_id INTEGER NULL, checked_at TEXT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)');
+        $db->execute('INSERT INTO liddie_invoice (invoice_id, created_at, updated_at) VALUES (5, ?, ?)', ['2026-01-01 00:00:00', '2026-01-01 00:00:00']);
+
+        \LiddieFOSSBilling\Db\Schema::ensure($db);
+
+        $row = $db->fetchRow('SELECT * FROM liddie_invoice WHERE invoice_id = 5');
+        self::assertNotNull($row);
+        foreach (array_keys(\LiddieFOSSBilling\Db\Schema::COLUMNS) as $column) {
+            self::assertArrayHasKey($column, $row);
+        }
+    }
 }

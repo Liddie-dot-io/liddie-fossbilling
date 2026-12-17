@@ -101,6 +101,33 @@ final class TextAndRendererTest extends TestCase
         self::assertStringNotContainsString('<script>', $html, 'A refusal never redirects');
     }
 
+    public function testRefusalCarriesItsReasonCodeForTheStoreTooling(): void
+    {
+        $renderer = new CheckoutRenderer('https://b.example/a/', 'https://b.example/p', '3.00', 'USD', true);
+
+        $html = $renderer->render(new CheckoutView(CheckoutView::REFUSED, ['LTC'], 'LTC', Text::belowMinimum('25'), 'warning', null, false, PaymentCreationFailed::BELOW_MINIMUM));
+        $odd = $renderer->render(new CheckoutView(CheckoutView::REFUSED, ['LTC'], 'LTC', 'x', 'warning', null, false, '"><script>'));
+
+        self::assertStringContainsString('data-liddie-status="refused" data-liddie-reason="below_minimum"', $html);
+        self::assertStringNotContainsString('data-liddie-reason', $odd);
+    }
+
+    public function testConfirmSwitchOffersToKeepTheOpenPaymentOrCancelItWithTheToken(): void
+    {
+        $renderer = new CheckoutRenderer('https://b.example/a/', 'https://b.example/invoice/banklink/abc/3', '35.00', 'EUR', true);
+        $token = str_repeat('ab', 16);
+
+        $html = $renderer->render(new CheckoutView(CheckoutView::CONFIRM_SWITCH, ['LTC', 'DOGE'], 'DOGE', Text::switchWarning('LTC'), 'warning', null, false, null, 'LTC', $token));
+
+        self::assertStringContainsString('data-liddie-status="confirm_switch"', $html);
+        self::assertStringContainsString('href="https://b.example/invoice/banklink/abc/3?currency=LTC"', $html);
+        self::assertStringContainsString('href="https://b.example/invoice/banklink/abc/3?currency=DOGE&amp;confirm_switch=' . $token . '"', $html);
+        self::assertStringContainsString('Continue the payment in LTC (Litecoin)', $html);
+        self::assertStringContainsString('Cancel it and pay in DOGE (Dogecoin)', $html);
+        self::assertStringNotContainsString('<script>', $html, 'Nothing happens without a click');
+        self::assertMatchesRegularExpression('/^[\x09\x0A\x0D\x20-\x7E]+$/D', $html);
+    }
+
     public function testRedirectRendersTheLinkAndASafeAutoRedirect(): void
     {
         $url = "https://sandbox.liddie.io/i/abc?x=1&y=');alert(1);//";

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace LiddieFOSSBilling\Store;
 
 use LiddieFOSSBilling\Billing\InvoiceBilling;
+use LiddieFOSSBilling\Billing\InvoiceNotPayable;
 use LiddieFOSSBilling\Billing\InvoiceSnapshot;
 use LiddieFOSSBilling\Db\Database;
 use LiddieFOSSBilling\Db\Row;
@@ -23,6 +24,12 @@ use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Port\OrderStore;
  * concurrent or replayed deliveries can never both win. Only the winner (or a retry of a
  * winner whose FOSSBilling side effects did not finish) applies the payment to the
  * invoice, under a per-invoice lock, through InvoiceBilling.
+ *
+ * The move to paid also requires the FOSSBilling invoice itself to be unpaid: a settled
+ * payment for an invoice that was cancelled, refunded or paid another way is never
+ * credited. It is flagged for review with a note, and the core writes its own
+ * "no longer awaiting payment" note. The total and currency read at the transition are
+ * stored, and the credit is refused if the invoice changed before it was applied.
  */
 final class InvoiceOrderStore implements OrderStore
 {
@@ -110,15 +117,19 @@ final class InvoiceOrderStore implements OrderStore
     public function markPaid(string $orderId, string $paymentId): bool
     {
         $invoiceId = $this->requireInvoiceId($orderId);
-        $changed = $this->db->execute(
-            'UPDATE liddie_invoice SET state = ?, paid_by_payment_id = ?, paid_transitions = paid_transitions + 1, fulfilment = ?, updated_at = ? WHERE invoice_id = ? AND state IN (?, ?)',
-            [self::STATE_PAID, $paymentId, self::FULFILMENT_DUE, $this->now(), $invoiceId, self::STATE_PENDING, self::STATE_ON_HOLD],
-        ) === 1;
-
-        if ($changed) {
-            $this->completeFulfilment($invoiceId);
-
-            return true;
+        $invoice = $this->billing->invoice($invoiceId);
+        if ($invoice !== null && $invoice->isUnpaid() && self::isChargeable($invoice->total)) {
+            $changed = $this->db->execute(
+                'UPDATE liddie_invoice SET state = ?, paid_by_payment_id = ?, paid_transitions = paid_transitions + 1, fulfilment = ?, paid_amount = ?, paid_currency = ?, updated_at = ? WHERE invoice_id = ? AND state IN (?, ?)',
+                [self::STATE_PAID, $paymentId, self::FULFILMENT_DUE, $invoice->total, $invoice->currency, $this->now(), $invoiceId, self::STATE_PENDING, self::STATE_ON_HOLD],
+            ) === 1;
+            if ($changed) {
+                return $this->completeFulfilment($invoiceId);
+            }
+        } elseif ($invoice !== null) {
+            // Cancelled, refunded or paid by other means in FOSSBilling: never credit it. A
+            // person decides (refund the payer, or apply the payment by hand).
+            $this->flagNotPayable($invoiceId, $paymentId, sprintf('the FOSSBilling invoice is %s', self::statusWord($invoice->status)));
         }
 
         // Not the winner. If the winner was this same payment and FOSSBilling did not finish
@@ -180,6 +191,22 @@ final class InvoiceOrderStore implements OrderStore
     }
 
     /**
+     * Claim the payer-return read-back slot of an invoice: true at most once per cooldown
+     * window, decided by one conditional UPDATE, so a burst of concurrent returns reads the
+     * payment back once.
+     */
+    public function claimReturnCheck(int $invoiceId, int $cooldownSeconds): bool
+    {
+        $now = $this->clock->now();
+        $this->ensureRow($invoiceId, self::format($now));
+
+        return $this->db->execute(
+            'UPDATE liddie_invoice SET return_checked_at = ? WHERE invoice_id = ? AND (return_checked_at IS NULL OR return_checked_at <= ?)',
+            [self::format($now), $invoiceId, self::format($now->modify('-' . max(1, $cooldownSeconds) . ' seconds'))],
+        ) === 1;
+    }
+
+    /**
      * Invoices the adapter moved to paid whose FOSSBilling side effects did not complete.
      * The scheduled job finishes them; the admin page shows them as an alert until then.
      *
@@ -195,8 +222,15 @@ final class InvoiceOrderStore implements OrderStore
         return array_map(static fn (array $r): int => Row::int($r['invoice_id']), $rows);
     }
 
-    /** Finish applying a paid invoice whose FOSSBilling side effects are still due. */
-    public function completeFulfilment(int $invoiceId): void
+    /**
+     * Finish applying a paid invoice whose FOSSBilling side effects are still due.
+     *
+     * Returns false when FOSSBilling refused the payment because the invoice changed or is no
+     * longer unpaid (InvoiceNotPayable): the paid transition is then released, nothing was
+     * credited and the invoice is flagged for review. Any other failure is thrown, the
+     * fulfilment stays due and the webhook redelivery or the scheduled job retries it.
+     */
+    public function completeFulfilment(int $invoiceId): bool
     {
         $lock = 'fulfil:' . $invoiceId;
         if (!$this->db->acquireLock($lock, self::LOCK_SECONDS)) {
@@ -205,15 +239,25 @@ final class InvoiceOrderStore implements OrderStore
         try {
             $row = $this->row($invoiceId);
             if ($row === null || ($row['state'] ?? null) !== self::STATE_PAID || ($row['fulfilment'] ?? null) !== self::FULFILMENT_DUE) {
-                return;
+                return true;
             }
             $paymentId = Row::str($row['paid_by_payment_id']);
             $known = isset($row['fb_transaction_id']) ? Row::int($row['fb_transaction_id']) : null;
-            $transactionId = $this->billing->applyPayment($invoiceId, $paymentId, $this->gatewayId, $known ?: $this->currentTransactionId);
+            $verifiedTotal = \is_string($row['paid_amount'] ?? null) && $row['paid_amount'] !== '' ? $row['paid_amount'] : null;
+            $verifiedCurrency = \is_string($row['paid_currency'] ?? null) && $row['paid_currency'] !== '' ? $row['paid_currency'] : null;
+            try {
+                $transactionId = $this->billing->applyPayment($invoiceId, $paymentId, $this->gatewayId, $known ?: $this->currentTransactionId, $verifiedTotal, $verifiedCurrency);
+            } catch (InvoiceNotPayable $e) {
+                $this->releaseRefusedTransition($invoiceId, $paymentId, $e->getMessage());
+
+                return false;
+            }
             $this->db->execute(
                 'UPDATE liddie_invoice SET fulfilment = ?, fb_transaction_id = ?, updated_at = ? WHERE invoice_id = ? AND fulfilment = ?',
                 [self::FULFILMENT_DONE, $transactionId, $this->now(), $invoiceId, self::FULFILMENT_DUE],
             );
+
+            return true;
         } finally {
             $this->db->releaseLock($lock);
         }
@@ -253,6 +297,53 @@ final class InvoiceOrderStore implements OrderStore
         }
 
         return $state === self::STATE_ON_HOLD ? OrderState::OnHold : OrderState::Pending;
+    }
+
+    /**
+     * FOSSBilling refused to take the payment after the paid transition (nothing credited):
+     * back to "on hold", flagged for review, with a note that says why.
+     */
+    private function releaseRefusedTransition(int $invoiceId, string $paymentId, string $reason): void
+    {
+        $now = $this->now();
+        $released = $this->db->execute(
+            'UPDATE liddie_invoice SET state = ?, paid_by_payment_id = NULL, paid_transitions = paid_transitions - 1, fulfilment = ?, paid_amount = NULL, paid_currency = NULL, needs_review = 1, updated_at = ? '
+            . 'WHERE invoice_id = ? AND state = ? AND paid_by_payment_id = ? AND fulfilment = ?',
+            [self::STATE_ON_HOLD, self::FULFILMENT_NONE, $now, $invoiceId, self::STATE_PAID, $paymentId, self::FULFILMENT_DUE],
+        ) === 1;
+        if ($released) {
+            $this->addNote((string) $invoiceId, self::notPayableNote($paymentId, $reason));
+        }
+    }
+
+    /** A settled payment arrived for an invoice FOSSBilling no longer considers unpaid. */
+    private function flagNotPayable(int $invoiceId, string $paymentId, string $reason): void
+    {
+        $now = $this->now();
+        $this->ensureRow($invoiceId, $now);
+        $flagged = $this->db->execute(
+            'UPDATE liddie_invoice SET needs_review = 1, updated_at = ? WHERE invoice_id = ? AND state IN (?, ?) AND needs_review = 0',
+            [$now, $invoiceId, self::STATE_PENDING, self::STATE_ON_HOLD],
+        ) === 1;
+        if ($flagged) {
+            $this->addNote((string) $invoiceId, self::notPayableNote($paymentId, $reason));
+        }
+    }
+
+    private static function notPayableNote(string $paymentId, string $reason): string
+    {
+        return sprintf(
+            'Liddie payment %s settled, but it was not credited to the client because %s. Review it: refund the payer, or apply the payment by hand.',
+            $paymentId,
+            $reason,
+        );
+    }
+
+    private static function statusWord(string $status): string
+    {
+        $word = preg_replace('/[^a-z_]/', '', strtolower($status));
+
+        return $word === null || $word === '' ? 'not unpaid' : $word;
     }
 
     private function ensureRow(int $invoiceId, string $now): void

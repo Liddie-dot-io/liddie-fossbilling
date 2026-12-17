@@ -29,8 +29,11 @@ final class Maintenance
         $failures = 0;
         foreach ($this->gateway->orders()->dueFulfilments() as $invoiceId) {
             try {
-                $this->gateway->orders()->completeFulfilment($invoiceId);
-                $completed++;
+                if ($this->gateway->orders()->completeFulfilment($invoiceId)) {
+                    $completed++;
+                } else {
+                    $logger->log('error', 'A settled Liddie payment was not credited: the invoice changed or is no longer unpaid; it is flagged for review', ['invoiceId' => $invoiceId]);
+                }
             } catch (\Throwable $e) {
                 $failures++;
                 $logger->log('critical', 'A paid Liddie payment could not be applied to its invoice yet; it will be retried', ['invoiceId' => $invoiceId, 'exception' => $e::class]);

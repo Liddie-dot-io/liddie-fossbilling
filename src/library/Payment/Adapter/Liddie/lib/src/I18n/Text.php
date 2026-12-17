@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace LiddieFOSSBilling\I18n;
 
+use LiddieFOSSBilling\Checkout\CoinCatalogue;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Domain\CustomerStatus;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Service\PaymentCreationFailed;
 
@@ -15,14 +16,18 @@ use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Service\PaymentCreationFailed;
  */
 final class Text
 {
-    public static function forCreationFailure(PaymentCreationFailed $failure): string
+    /**
+     * @param string|null $invoiceCurrency The invoice currency. The minimum Liddie publishes is in
+     *     USD, so it is quoted only on USD invoices; other invoices get the message without a figure.
+     */
+    public static function forCreationFailure(PaymentCreationFailed $failure, ?string $invoiceCurrency = null): string
     {
         return match ($failure->reason) {
             PaymentCreationFailed::NOT_CONFIGURED, PaymentCreationFailed::CONFIGURATION => self::t('This payment method is not available right now. Please choose another payment method.'),
             PaymentCreationFailed::ORDER_NOT_FOUND, PaymentCreationFailed::ORDER_NOT_PAYABLE => self::t('This order cannot be paid. Please contact the store.'),
             PaymentCreationFailed::UNSUPPORTED_CURRENCY => self::t('This payment method does not support the currency of this order.'),
             PaymentCreationFailed::INVALID_AMOUNT => self::t('This order total cannot be paid with this payment method.'),
-            PaymentCreationFailed::BELOW_MINIMUM => self::belowMinimum($failure->minimumUsd),
+            PaymentCreationFailed::BELOW_MINIMUM => self::belowMinimum($invoiceCurrency === null || strtoupper($invoiceCurrency) === 'USD' ? $failure->minimumUsd : null),
             PaymentCreationFailed::ORDER_CHANGED => self::t('Your order changed after the payment started. Please contact the store.'),
             PaymentCreationFailed::TEMPORARY => self::t('The payment could not be started right now. Please try again in a few minutes.'),
             default => self::t('The payment could not be started. Please try again or choose another payment method.'),
@@ -38,6 +43,22 @@ final class Text
 
         // The core's msgid carries %s; FOSSBilling translations use named placeholders, so it is substituted here.
         return str_replace('%s', $formatted, self::t('This amount is below the minimum for the selected payment method (%s USD). Choose another payment method or add items to your order.'));
+    }
+
+    /** The confirm step shown before an open, unfunded payment in another coin is cancelled. */
+    public static function switchWarning(string $openCoin): string
+    {
+        return str_replace(':coin', CoinCatalogue::label($openCoin), self::t('A payment in :coin is already open for this invoice. If you have already sent :coin, do not switch: continue that payment. Switching cancels it.'));
+    }
+
+    public static function switchKeep(string $openCoin): string
+    {
+        return str_replace(':coin', CoinCatalogue::label($openCoin), self::t('Continue the payment in :coin'));
+    }
+
+    public static function switchConfirm(string $newCoin): string
+    {
+        return str_replace(':coin', CoinCatalogue::label($newCoin), self::t('Cancel it and pay in :coin'));
     }
 
     public static function forStatus(CustomerStatus $status): string

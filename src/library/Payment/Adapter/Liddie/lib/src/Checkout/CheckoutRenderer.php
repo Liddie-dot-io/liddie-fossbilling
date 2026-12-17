@@ -29,7 +29,9 @@ final class CheckoutRenderer
 
     public function render(CheckoutView $view): string
     {
-        $html = '<div class="liddie-checkout" data-liddie-status="' . self::e($view->kind) . '">';
+        $html = '<div class="liddie-checkout" data-liddie-status="' . self::e($view->kind) . '"'
+            . ($view->kind === CheckoutView::REFUSED && $view->reason !== null && preg_match('/^[a-z_]{1,32}$/D', $view->reason) === 1 ? ' data-liddie-reason="' . self::e($view->reason) . '"' : '')
+            . '>';
         $html .= self::style();
         $html .= '<div class="liddie-head">'
             . '<img class="liddie-logo liddie-logo-light" src="' . self::e($this->assetBaseUrl . 'liddie.svg') . '" alt="Liddie" height="22">'
@@ -48,6 +50,7 @@ final class CheckoutRenderer
             CheckoutView::CHOOSE => $this->picker($view, Text::checkout('intro')),
             CheckoutView::REFUSED => \count($view->coins) > 1 ? $this->picker($view, Text::checkout('other_currency')) : '',
             CheckoutView::REDIRECT => $this->redirect($view),
+            CheckoutView::CONFIRM_SWITCH => $this->confirmSwitch($view),
             default => '',
         };
 
@@ -83,6 +86,28 @@ final class CheckoutRenderer
             . '</form>';
 
         return $html;
+    }
+
+    /**
+     * Two plain links: keep the open payment (the same page with its coin, which resumes it),
+     * or switch (the same page with the new coin and the confirm token, which cancels it).
+     */
+    private function confirmSwitch(CheckoutView $view): string
+    {
+        if ($view->openCoin === null || $view->selected === null || $view->switchToken === null) {
+            return '';
+        }
+
+        return '<div class="liddie-switch">'
+            . '<a class="btn btn-primary liddie-continue" href="' . self::e($this->withQuery(['currency' => $view->openCoin])) . '">' . self::e(Text::switchKeep($view->openCoin)) . '</a> '
+            . '<a class="btn btn-outline-secondary liddie-switch-confirm" rel="nofollow" href="' . self::e($this->withQuery(['currency' => $view->selected, 'confirm_switch' => $view->switchToken])) . '">' . self::e(Text::switchConfirm($view->selected)) . '</a>'
+            . '</div>';
+    }
+
+    /** @param array<string, string> $query */
+    private function withQuery(array $query): string
+    {
+        return $this->pickerAction . (str_contains($this->pickerAction, '?') ? '&' : '?') . http_build_query($query, '', '&', PHP_QUERY_RFC3986);
     }
 
     private function redirect(CheckoutView $view): string
@@ -138,6 +163,7 @@ final class CheckoutRenderer
             . '.liddie-coin-name{font-weight:600}'
             . '.liddie-coin-full{font-weight:400;color:var(--bs-secondary-color,#6c757d)}'
             . '.liddie-coin-network{font-size:.8rem;color:var(--bs-secondary-color,#6c757d)}'
+            . '.liddie-switch{display:flex;flex-wrap:wrap;gap:.5rem}'
             . '.liddie-selected{display:flex;align-items:center;gap:.5rem;margin-bottom:.75rem;font-weight:600}'
             . '.liddie-hint{font-size:.85rem;color:var(--bs-secondary-color,#6c757d);margin-bottom:1rem}'
             . '.liddie-foot{font-size:.8rem;color:var(--bs-secondary-color,#6c757d);margin:1rem 0 0}'

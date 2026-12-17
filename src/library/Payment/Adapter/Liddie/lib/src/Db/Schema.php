@@ -15,7 +15,9 @@ namespace LiddieFOSSBilling\Db;
  * - liddie_payment: the Liddie payment ids attached to each invoice, oldest first.
  * - liddie_event:   keys of merchant notes already written (each note appears once).
  * - liddie_note:    private merchant notes, shown in the Liddie admin page.
- * - liddie_meta:    the per-install store id.
+ * - liddie_meta:    the per-install store id and store-level alerts.
+ *
+ * Columns added in 0.1.1 are added to existing installs by ensure() (COLUMNS).
  */
 final class Schema
 {
@@ -26,14 +28,64 @@ final class Schema
 
     public static function ensure(Database $db): void
     {
-        self::$ensured ??= new \WeakMap();
-        if (isset(self::$ensured[$db])) {
+        $ensured = self::$ensured ??= new \WeakMap();
+        if (isset($ensured[$db])) {
             return;
         }
         foreach (self::statements($db->driver()) as $sql) {
             $db->execute($sql);
         }
-        self::$ensured[$db] = true;
+        self::addMissingColumns($db);
+        $ensured[$db] = true;
+    }
+
+    /**
+     * liddie_invoice columns added after the first release, with their SQL types:
+     * - paid_amount / paid_currency: the invoice total and currency the settling payment was
+     *   verified against when the invoice moved to paid. The credit is refused if they changed.
+     * - return_checked_at: the last read-back triggered by the payer return URL (throttle).
+     *
+     * @var array<string, array{mysql: string, sqlite: string}>
+     */
+    public const COLUMNS = [
+        'paid_amount' => ['mysql' => 'VARCHAR(24) NULL', 'sqlite' => 'TEXT NULL'],
+        'paid_currency' => ['mysql' => 'CHAR(3) NULL', 'sqlite' => 'TEXT NULL'],
+        'return_checked_at' => ['mysql' => 'DATETIME NULL', 'sqlite' => 'TEXT NULL'],
+    ];
+
+    private static function addMissingColumns(Database $db): void
+    {
+        $existing = self::invoiceColumns($db);
+        foreach (self::COLUMNS as $name => $types) {
+            if (isset($existing[$name])) {
+                continue;
+            }
+            try {
+                $db->execute('ALTER TABLE liddie_invoice ADD COLUMN ' . $name . ' ' . $types[$db->driver()]);
+            } catch (\Throwable $e) {
+                // A concurrent request may have added it first; anything else is a real failure.
+                if (!isset(self::invoiceColumns($db)[$name])) {
+                    throw new \RuntimeException('Could not add the column ' . $name . ' to liddie_invoice', 0, $e);
+                }
+            }
+        }
+    }
+
+    /** @return array<string, true> */
+    private static function invoiceColumns(Database $db): array
+    {
+        $rows = $db->driver() === Database::SQLITE
+            ? $db->fetchAll('PRAGMA table_info(liddie_invoice)')
+            : $db->fetchAll('SHOW COLUMNS FROM liddie_invoice');
+        $columns = [];
+        foreach ($rows as $row) {
+            $name = $row['name'] ?? $row['Field'] ?? null;
+            if (\is_string($name)) {
+                $columns[$name] = true;
+            }
+        }
+
+        return $columns;
     }
 
     /**

@@ -4,6 +4,26 @@ All notable changes to Liddie for FOSSBilling are documented here. The format fo
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.1.1] - 2026-12-17
+
+### Fixed
+
+- A settled payment for an invoice that is cancelled, refunded or already paid in
+  FOSSBilling is no longer credited to the client: the move to paid now also requires the
+  FOSSBilling invoice to be unpaid, and the invoice is flagged for review with a note.
+- The invoice total and currency verified at the move to paid are stored; a credit retried
+  after a failure is refused (and flagged for review) if the invoice changed in between.
+- A payment refused because the invoice currency is not the Liddie display currency is now
+  shown on the Liddie admin page and in **Test connection**, which also warns when the
+  gateway accepts more than one currency. Previously the connection test said "Connected".
+- On non-USD invoices, the below-minimum message no longer quotes the USD minimum.
+- Switching currency on the payment page no longer cancels the open payment on a plain
+  page load: the payer confirms first, through a link bound to the invoice and the payment.
+- The payer return reads the payment back at most once every 15 seconds per invoice; a
+  return for an invoice without a Liddie payment is recorded as such.
+- The admin page warns on PHP-FPM servers, where FOSSBilling acknowledges webhooks before
+  the gateway runs; the README documents why the cron job is required there.
+
 ## [0.1.0] - 2026-12-17
 
 ### Added

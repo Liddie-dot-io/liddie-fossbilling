@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace LiddieFOSSBilling\Platform;
 
 use LiddieFOSSBilling\Billing\InvoiceBilling;
+use LiddieFOSSBilling\Billing\InvoiceNotPayable;
 use LiddieFOSSBilling\Billing\InvoiceSnapshot;
 use LiddieFOSSBilling\Db\Database;
 use LiddieFOSSBilling\Db\Row;
@@ -44,7 +45,7 @@ final class FossInvoiceBilling implements InvoiceBilling
         );
     }
 
-    public function applyPayment(int $invoiceId, string $paymentId, int $gatewayId, ?int $transactionId): int
+    public function applyPayment(int $invoiceId, string $paymentId, int $gatewayId, ?int $transactionId, ?string $verifiedTotal, ?string $verifiedCurrency): int
     {
         $invoice = $this->service('db')->getExistingModelById('Invoice', $invoiceId, 'Invoice not found');
         $invoiceService = $this->invoiceService();
@@ -65,6 +66,18 @@ final class FossInvoiceBilling implements InvoiceBilling
         if ($creditedTx !== null) {
             $transactionId = Row::int($creditedTx['id'] ?? null);
         } else {
+            // Nothing credited yet: the invoice must still be the one the payment was verified
+            // against. A cancelled, refunded or already paid invoice, or one whose total changed
+            // since, is never credited: the merchant reviews it instead.
+            if ((string) $invoice->status !== InvoiceSnapshot::UNPAID) {
+                throw new InvoiceNotPayable(sprintf('the FOSSBilling invoice is %s, not unpaid', preg_replace('/[^a-z_]/', '', strtolower((string) $invoice->status))));
+            }
+            if ($verifiedTotal !== null && $verifiedTotal !== $amount) {
+                throw new InvoiceNotPayable(sprintf('the invoice total is now %s, the payment was verified against %s', $amount, $verifiedTotal));
+            }
+            if ($verifiedCurrency !== null && $verifiedCurrency !== $currency) {
+                throw new InvoiceNotPayable(sprintf('the invoice currency is now %s, the payment was verified against %s', $currency, $verifiedCurrency));
+            }
             $transactionId = $this->transaction($invoiceId, $paymentId, $gatewayId, $transactionId, $amount, $currency);
 
             $this->service('mod_service')('client')->addFunds(

@@ -92,13 +92,13 @@ $check(is_array($tx) && $tx['status'] === 'processed' && $tx['currency'] === 'US
 $check(abs($clientBalance() - $balanceBefore) < 0.00001, 'markPaid: the credit was spent on the invoice (client balance unchanged)');
 
 // 3. applyPayment is idempotent on its own (a crash between the credit and the bookkeeping).
-$billing->applyPayment($invoiceId, $paymentId, $gatewayId, null);
+$billing->applyPayment($invoiceId, $paymentId, $gatewayId, null, '12.34', 'USD');
 $check($credits($invoiceId) === 1 && abs($clientBalance() - $balanceBefore) < 0.00001, 'applyPayment again: no second credit, balance unchanged');
 
 // A redelivery on a new IPN request carries a new FOSSBilling transaction id: still no second credit.
 $di['dbal']->executeStatement("INSERT INTO transaction (gateway_id, status, ipn, created_at, updated_at) VALUES (?, 'received', '{}', NOW(), NOW())", [$gatewayId]);
 $redeliveryTx = (int) $di['dbal']->lastInsertId();
-$billing->applyPayment($invoiceId, $paymentId, $gatewayId, $redeliveryTx);
+$billing->applyPayment($invoiceId, $paymentId, $gatewayId, $redeliveryTx, '12.34', 'USD');
 $check($credits($invoiceId) === 1 && abs($clientBalance() - $balanceBefore) < 0.00001, 'applyPayment on a new IPN transaction: no second credit');
 
 // 4. Concurrency: N processes race to mark the same invoice paid with the same payment.
@@ -161,6 +161,44 @@ try {
 // 7. An invoice cancelled in FOSSBilling is not payable by Liddie any more.
 $di['dbal']->executeStatement("UPDATE invoice SET status = 'canceled' WHERE id = ?", [$third]);
 $check($store($db)->find((string) $third)?->state->canBecomePaid() === false, 'cancelled invoice: not payable');
+
+// 8. The 0.1.1 columns exist on MariaDB (added to an existing install by Schema::ensure).
+$columns = array_column($di['dbal']->fetchAllAssociative('SHOW COLUMNS FROM liddie_invoice'), 'Field');
+$check(array_diff(['paid_amount', 'paid_currency', 'return_checked_at'], $columns) === [], 'schema: the 0.1.1 columns are present');
+
+// 9. A settled payment for an invoice cancelled, refunded or already paid in FOSSBilling is never credited.
+foreach (['canceled', 'refunded', 'paid'] as $fbStatus) {
+    $invoice = $newInvoice('11.11');
+    $payment = $syntheticPaymentId();
+    $store($db)->attachPayment((string) $invoice, $payment);
+    $di['dbal']->executeStatement('UPDATE invoice SET status = ? WHERE id = ?', [$fbStatus, $invoice]);
+    $before = $clientBalance();
+    $won = $store($db)->markPaid((string) $invoice, $payment);
+    $row = $db->fetchRow('SELECT state, needs_review, paid_transitions FROM liddie_invoice WHERE invoice_id = ?', [$invoice]);
+    $notes = (int) $di['dbal']->fetchOne('SELECT COUNT(*) FROM liddie_note WHERE invoice_id = ?', [$invoice]);
+    $check(
+        !$won && $credits($invoice) === 0 && abs($clientBalance() - $before) < 0.00001
+            && ($row['state'] ?? null) === 'pending' && (int) ($row['needs_review'] ?? 0) === 1 && (int) ($row['paid_transitions'] ?? 1) === 0 && $notes === 1,
+        'settled payment for a ' . $fbStatus . ' invoice: no credit, balance unchanged, flagged for review with a note',
+    );
+}
+
+// 10. An invoice edited between the paid transition and the credit is not credited with the new total.
+$edited = $newInvoice('15.00');
+$editedPayment = $syntheticPaymentId();
+$store($db)->attachPayment((string) $edited, $editedPayment);
+// The state a crash right after the transition leaves behind: paid, fulfilment due, verified at 15.00 USD.
+$db->execute("UPDATE liddie_invoice SET state = 'paid', paid_by_payment_id = ?, paid_transitions = 1, fulfilment = 'due', paid_amount = '15.00', paid_currency = 'USD' WHERE invoice_id = ?", [$editedPayment, $edited]);
+$di['dbal']->executeStatement('UPDATE invoice_item SET price = 99 WHERE invoice_id = ?', [$edited]);
+$before = $clientBalance();
+$completed = $store($db)->completeFulfilment($edited);
+$row = $db->fetchRow('SELECT state, needs_review, fulfilment FROM liddie_invoice WHERE invoice_id = ?', [$edited]);
+$check(
+    !$completed && $credits($edited) === 0 && abs($clientBalance() - $before) < 0.00001
+        && ($row['state'] ?? null) === 'on_hold' && ($row['fulfilment'] ?? null) === 'none' && (int) ($row['needs_review'] ?? 0) === 1
+        && $di['dbal']->fetchOne('SELECT status FROM invoice WHERE id = ?', [$edited]) === 'unpaid',
+    'invoice edited before the credit: not credited, released for review, invoice still unpaid',
+);
 
 echo $failures === 0 ? "ALL PASSED\n" : $failures . " FAILED\n";
 exit($failures === 0 ? 0 : 1);

@@ -72,11 +72,33 @@ keeps the saved value.
 - An underpaid payment, a repeat deposit or anything that does not match is held for
   review (Extensions > Liddie) and never marks the invoice as paid.
 - The return from the Liddie checkout and the payment check on every cron run use the
-  same read-back, so a lost webhook still settles the invoice.
+  same read-back, so a lost webhook still settles the invoice. The return reads the
+  payment back at most once every 15 seconds per invoice, so a reloaded or shared return
+  link cannot use up your account's API rate limit.
+- A settled payment for an invoice that FOSSBilling no longer considers unpaid (cancelled,
+  refunded, or paid by credits or by an administrator) is never credited to the client: it
+  is listed under "Needs review" with a note, and you refund the payer or apply it by hand.
+  The same happens when the invoice total or currency changed between the moment the
+  payment was verified and the moment it was applied.
+- Switching to another currency on the payment page while an unpaid payment is open asks
+  the payer to confirm first, and warns not to switch if they already sent the payment.
+  Only that confirmation cancels the open payment.
+
+### PHP-FPM and other FastCGI servers
+
+Under PHP-FPM (nginx, most shared hosts), FOSSBilling's `ipn.php` answers a JSON webhook
+with HTTP 200 **before** the gateway processes it (`fastcgi_finish_request`). Liddie then
+never sees the 401 or 503 answers of the extension, so a webhook that could not be
+completed (for example a temporary error while reading the payment back) is not delivered
+again. Nothing is lost: the payment check on every cron run reads back every open payment
+and applies it. On these servers the FOSSBilling cron job is therefore
+required, and **Extensions > Liddie** shows a reminder. With Apache `mod_php` the answers
+reach Liddie and it retries as usual.
 
 ## Verify the installation
 
-1. Test mode on, sandbox key and secret saved, **Test connection** says "Connected".
+1. Test mode on, sandbox key and secret saved, **Test connection** says "Connected" with
+   no warnings.
 2. Create an invoice in USD or EUR of at least 25.00 and open its payment page as the
    client; pick a currency and continue to the Liddie checkout.
 3. In the Liddie sandbox, simulate the payment; the invoice becomes **Paid** within seconds
@@ -88,7 +110,9 @@ keeps the saved value.
 | Symptom | Cause and fix |
 |---------|---------------|
 | The payer sees "This amount is below the minimum for the selected payment method (25.00 USD)." | Each currency has a minimum payment amount. The payer can pick another currency on the same page, or the invoice total must be higher. |
-| The payer sees "This payment method is not available right now." | The keys are missing or wrong, or the invoice currency is not the display currency of your Liddie account. Run **Test connection** and check the FOSSBilling log (channel `liddie`). |
+| The payer sees "This payment method is not available right now." | The keys are missing or wrong, or the invoice currency is not the display currency of your Liddie account. **Extensions > Liddie** and **Test connection** name the problem (for example "the invoice is in USD, but your Liddie display currency is EUR"); fix it, then the next payment clears the warning. |
+| The payer sees "This amount is below the minimum for the selected payment method." without a figure | The invoice is not in USD. Liddie publishes its minimums in USD, so the figure is only shown on USD invoices. |
+| **Test connection** answers "Connected" with warnings | The key works, but the setup makes Liddie refuse some invoices: an accepted currency that is not your Liddie display currency, or a refusal already recorded. Follow the text of each warning. |
 | **Test connection**: "The Liddie network edge answered with a security challenge instead of the API." | The Liddie edge challenged the request from your server. The extension never tries to get around it: wait a few minutes and try again. If it persists, contact Liddie support with your server's public IP address. |
 | Invoices stay unpaid after a payment | Check that the webhook URL in the Liddie dashboard is the IPN Callback URL of this gateway, that FOSSBilling is reachable over HTTPS, and that the cron job runs (**Extensions > Liddie** shows the last cron run). |
 | "Too many requests" on the invoice payment page | FOSSBilling limits payment page loads per IP address (`invoice_payment_ip`, 10 an hour by default). Adjust `rate_limiter.policies` in `config.php` if your clients need more. |

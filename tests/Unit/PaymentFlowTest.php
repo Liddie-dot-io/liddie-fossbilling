@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace LiddieFOSSBilling\Tests\Unit;
 
+use LiddieFOSSBilling\Admin\StoreAlerts;
 use LiddieFOSSBilling\Checkout\CheckoutFlow;
 use LiddieFOSSBilling\Checkout\CheckoutView;
 use LiddieFOSSBilling\Db\Row;
@@ -14,6 +15,7 @@ use LiddieFOSSBilling\Tests\Fake\ScriptedTransport;
 use LiddieFOSSBilling\Vendor\Liddie\Http\TransportException;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Domain\CheckoutUrls;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Domain\OrderState;
+use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Service\PaymentCreationFailed;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
@@ -127,7 +129,84 @@ final class PaymentFlowTest extends TestCase
         self::assertSame('This payment method is not available right now. Please choose another payment method.', $view->message);
     }
 
-    public function testSwitchingCoinCancelsTheUnfundedPaymentFirst(): void
+    public function testDisplayCurrencyConflictIsRecordedForTheAdminAndClearedByTheNextPaymentInThatCurrency(): void
+    {
+        $alerts = new StoreAlerts($this->h->db, $this->h->clock);
+        $this->h->script([ScriptedTransport::json(409, ['ok' => false, 'error' => ['code' => 'DISPLAY_CURRENCY_CHANGED', 'message' => 'Display currency is EUR', 'currency' => 'EUR']])]);
+
+        (new CheckoutFlow($this->h->gateway()))->view(Fixtures::INVOICE, null, $this->urls);
+
+        $recorded = $alerts->all();
+        self::assertCount(1, $recorded);
+        self::assertSame(StoreAlerts::KIND_CURRENCY, $recorded[0]['kind']);
+        self::assertSame('USD', $recorded[0]['invoiceCurrency']);
+        self::assertSame('EUR', $recorded[0]['displayCurrency']);
+        self::assertSame(Fixtures::INVOICE, $recorded[0]['invoiceId']);
+
+        // The merchant fixed the display currency: the next USD payment clears the alert.
+        $this->h->script([Fixtures::ok(Fixtures::payment('WAITING', ['paymentId' => Fixtures::PAYMENT, 'amountPaid' => 0, 'amountPaidExact' => '0']), 201)]);
+        $view = (new CheckoutFlow($this->h->gateway()))->view(Fixtures::INVOICE, null, $this->urls);
+
+        self::assertSame(CheckoutView::REDIRECT, $view->kind);
+        self::assertSame([], $alerts->all());
+    }
+
+    public function testADisplayCurrencyNamedByAnAttackerShapedAnswerIsNotRecordedVerbatim(): void
+    {
+        $alerts = new StoreAlerts($this->h->db, $this->h->clock);
+        $this->h->script([ScriptedTransport::json(409, ['ok' => false, 'error' => ['code' => 'DISPLAY_CURRENCY_CHANGED', 'currency' => '<script>']])]);
+
+        (new CheckoutFlow($this->h->gateway()))->view(Fixtures::INVOICE, null, $this->urls);
+
+        $recorded = $alerts->all();
+        self::assertCount(1, $recorded, $this->h->log->dump());
+        self::assertNull($recorded[0]['displayCurrency']);
+    }
+
+    public function testBelowMinimumOnANonUsdInvoiceDoesNotQuoteTheUsdFigure(): void
+    {
+        $this->h->billing->add(8, '3.00', 'EUR');
+        $this->h->script([
+            ScriptedTransport::json(400, ['ok' => false, 'error' => ['code' => 'AMOUNT_BELOW_MINIMUM', 'message' => 'Amount is below the minimum']]),
+            Fixtures::minimum('USDT_TRC20', 25),
+        ]);
+
+        $view = (new CheckoutFlow($this->h->gateway(['USDT_TRC20', 'LTC'])))->view(8, 'USDT_TRC20', $this->urls);
+
+        self::assertSame(CheckoutView::REFUSED, $view->kind);
+        self::assertSame(PaymentCreationFailed::BELOW_MINIMUM, $view->reason);
+        self::assertSame('This amount is below the minimum for the selected payment method. Choose another payment method or add items to your order.', $view->message);
+    }
+
+    public function testSwitchingCoinAsksToConfirmAndAPlainGetNeverCancelsTheOpenPayment(): void
+    {
+        $gateway = $this->h->gateway(['LTC', 'DOGE']);
+        $gateway->orders()->attachPayment('7', Fixtures::PAYMENT);
+        $this->h->script([
+            Fixtures::ok(Fixtures::payment('WAITING', ['amountPaid' => 0, 'amountPaidExact' => '0'])),
+            Fixtures::ok(Fixtures::payment('WAITING', ['amountPaid' => 0, 'amountPaidExact' => '0'])),
+            Fixtures::ok(Fixtures::payment('WAITING', ['amountPaid' => 0, 'amountPaidExact' => '0'])),
+        ]);
+
+        $plain = (new CheckoutFlow($gateway))->view(Fixtures::INVOICE, 'DOGE', $this->urls);
+        $forged = (new CheckoutFlow($gateway))->view(Fixtures::INVOICE, 'DOGE', $this->urls, str_repeat('0', 32));
+        $otherCoinToken = CheckoutFlow::switchToken(Fixtures::hashOf(7), 7, Fixtures::PAYMENT, 'BTC');
+        $wrongCoin = (new CheckoutFlow($gateway))->view(Fixtures::INVOICE, 'DOGE', $this->urls, $otherCoinToken);
+
+        foreach ([$plain, $forged, $wrongCoin] as $view) {
+            self::assertSame(CheckoutView::CONFIRM_SWITCH, $view->kind);
+            self::assertSame('LTC', $view->openCoin);
+            self::assertSame('DOGE', $view->selected);
+            self::assertSame(CheckoutFlow::switchToken(Fixtures::hashOf(7), 7, Fixtures::PAYMENT, 'DOGE'), $view->switchToken);
+            self::assertStringContainsString('do not switch', (string) $view->message);
+        }
+        foreach ($this->h->transport->requests as $request) {
+            self::assertSame('GET', $request['method'], 'Nothing is cancelled or created without the confirm token');
+        }
+        self::assertSame([Fixtures::PAYMENT], $gateway->orders()->find('7')?->paymentIds);
+    }
+
+    public function testTheConfirmLinkCancelsTheUnfundedPaymentAndStartsOneInTheNewCoin(): void
     {
         $gateway = $this->h->gateway(['LTC', 'DOGE']);
         $gateway->orders()->attachPayment('7', Fixtures::PAYMENT);
@@ -138,8 +217,9 @@ final class PaymentFlowTest extends TestCase
             Fixtures::ok(Fixtures::payment('CANCELLED', ['amountPaid' => 0, 'amountPaidExact' => '0'])),
             Fixtures::ok(Fixtures::payment('WAITING', ['currency' => 'DOGE', 'paymentId' => Fixtures::PAYMENT_2, 'amountPaid' => 0, 'amountPaidExact' => '0'], Fixtures::PAYMENT_2), 201),
         ]);
+        $token = CheckoutFlow::switchToken(Fixtures::hashOf(7), 7, Fixtures::PAYMENT, 'DOGE');
 
-        $view = (new CheckoutFlow($gateway))->view(Fixtures::INVOICE, 'DOGE', $this->urls);
+        $view = (new CheckoutFlow($gateway))->view(Fixtures::INVOICE, 'DOGE', $this->urls, $token);
 
         self::assertSame(CheckoutView::REDIRECT, $view->kind);
         $methods = array_map(static fn (array $r): string => $r['method'] . ' ' . (string) parse_url($r['url'], PHP_URL_PATH), $this->h->transport->requests);
@@ -185,6 +265,25 @@ final class PaymentFlowTest extends TestCase
         self::assertSame(1, $this->h->billing->credits(Fixtures::INVOICE));
         self::assertSame(41, $this->h->billing->applied[0]['transactionId'], 'The payment is recorded on the IPN transaction of the winning request');
         self::assertSame(1, Row::int($this->h->row()['paid_transitions'] ?? 0));
+    }
+
+    public function testSignedSettledWebhookForACancelledInvoiceIsNotCreditedAndIsReported(): void
+    {
+        $this->attached();
+        $this->h->billing->setStatus(Fixtures::INVOICE, \LiddieFOSSBilling\Billing\InvoiceSnapshot::CANCELED);
+        $this->h->script([Fixtures::ok(Fixtures::payment('FINISHED'))]);
+
+        $result = (new IpnProcessor($this->h->gateway()))->process(41, Fixtures::ipnFromWebhook(Fixtures::webhook($this->h->now())));
+
+        self::assertTrue($result->ok());
+        self::assertSame([], $this->h->billing->applied, 'Nothing is credited to the client');
+        $row = $this->h->row();
+        self::assertNotSame('paid', $row['state'] ?? null);
+        self::assertSame(1, Row::int($row['needs_review'] ?? 0));
+        $notes = implode("\n", array_map(static fn (array $r): string => Row::str($r['note']), $this->h->db->fetchAll('SELECT note FROM liddie_note WHERE invoice_id = 7')));
+        self::assertStringNotContainsString('The order is marked as paid', $notes);
+        self::assertStringContainsString('no longer awaiting payment', $notes, 'The core reports the settled payment as an orphan');
+        self::assertStringContainsString('was not credited', $notes);
     }
 
     /** @return iterable<string, array{0: string}> */
@@ -324,6 +423,35 @@ final class PaymentFlowTest extends TestCase
         self::assertTrue($first->ok());
         self::assertTrue($second->ok());
         self::assertSame(1, $this->h->billing->credits(Fixtures::INVOICE));
+    }
+
+    public function testRepeatedReturnsWithinTheCooldownReadThePaymentBackOnce(): void
+    {
+        $this->attached();
+        $this->h->script([Fixtures::ok(Fixtures::payment('WAITING', ['amountPaid' => 0, 'amountPaidExact' => '0']))]);
+        $ipn = Fixtures::ipnFromReturn('7', Fixtures::hashOf(7));
+
+        for ($i = 0; $i < 12; $i++) {
+            self::assertTrue((new IpnProcessor($this->h->gateway()))->process(50 + $i, $ipn)->ok());
+        }
+        self::assertCount(1, $this->h->transport->requests, 'A burst of returns spends one API request');
+
+        // After the cooldown the next return reads it back again.
+        $this->h->clock->now = $this->h->clock->now->modify("+" . IpnProcessor::RETURN_COOLDOWN_SECONDS . " seconds");
+        $this->h->script([Fixtures::ok(Fixtures::payment('FINISHED'))]);
+        (new IpnProcessor($this->h->gateway()))->process(70, $ipn);
+        self::assertCount(1, $this->h->transport->requests);
+        self::assertSame(1, $this->h->billing->credits(Fixtures::INVOICE));
+    }
+
+    public function testAReturnForAnInvoiceWithoutAPaymentSaysSoAndReadsNothing(): void
+    {
+        $result = (new IpnProcessor($this->h->gateway()))->process(41, Fixtures::ipnFromReturn('7', Fixtures::hashOf(7)));
+
+        self::assertTrue($result->ok());
+        self::assertStringContainsString('no Liddie payment', $result->note);
+        self::assertStringNotContainsString('read back from Liddie', $result->note);
+        self::assertSame([], $this->h->transport->requests);
     }
 
     /** @return iterable<string, array{0: string, 1: string, 2: int}> */

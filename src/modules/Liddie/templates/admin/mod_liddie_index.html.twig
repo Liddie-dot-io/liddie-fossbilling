@@ -66,6 +66,10 @@
             <div class="card-body">
                 <div id="liddie-connection-result" class="alert d-none" role="status"></div>
 
+                {% for warning in liddie.warnings %}
+                    <div class="alert alert-warning" role="alert">{{ warning }}</div>
+                {% endfor %}
+
                 {% if counts.due > 0 %}
                     <div class="alert alert-danger" role="alert">
                         {{ ':count paid Liddie payment(s) could not be applied to their invoice yet. The scheduled check retries them; if this persists, check the FOSSBilling error log.'|trans({':count': counts.due}) }}
@@ -139,6 +143,9 @@
                         </button>
                     </div>
                     <div class="form-hint">{{ 'Webhooks are notifications only: every payment is read back from Liddie with your API key before an invoice is marked as paid.'|trans }}</div>
+                    {% if liddie.fastcgi %}
+                        <div class="form-hint text-warning">{{ 'This server runs PHP through FastCGI (PHP-FPM). FOSSBilling then acknowledges every webhook before the gateway processes it, so Liddie does not deliver again a webhook that could not be completed. Keep the FOSSBilling cron running every 5 minutes: the scheduled check reads back every open payment and applies it.'|trans }}</div>
+                    {% endif %}
                     {% if gw.webhook_url starts with 'http://' %}
                         <div class="form-hint text-warning">{{ 'This address is not HTTPS. Serve FOSSBilling over a public HTTPS address for webhooks and the return to your site; until then, payments are applied by the scheduled check (cron).'|trans }}</div>
                     {% endif %}
@@ -248,10 +255,24 @@
             if (!box || !result) {
                 return;
             }
-            box.classList.remove('d-none', 'alert-success', 'alert-danger');
-            box.classList.add(result.ok ? 'alert-success' : 'alert-danger');
-            box.textContent = result.message;
-            if (result.ok) {
+            const warnings = Array.isArray(result.warnings) ? result.warnings.filter((w) => typeof w === 'string') : [];
+            box.classList.remove('d-none', 'alert-success', 'alert-warning', 'alert-danger');
+            box.classList.add(!result.ok ? 'alert-danger' : (warnings.length > 0 ? 'alert-warning' : 'alert-success'));
+            box.replaceChildren();
+            const head = document.createElement('div');
+            head.textContent = result.message;
+            box.appendChild(head);
+            if (warnings.length > 0) {
+                const list = document.createElement('ul');
+                list.className = 'mb-0 mt-2';
+                for (const warning of warnings) {
+                    const item = document.createElement('li');
+                    item.textContent = warning;
+                    list.appendChild(item);
+                }
+                box.appendChild(list);
+            }
+            if (result.ok && warnings.length === 0) {
                 FOSSBilling.message(result.message);
             }
         }

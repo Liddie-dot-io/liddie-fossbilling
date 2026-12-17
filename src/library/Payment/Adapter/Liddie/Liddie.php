@@ -139,7 +139,7 @@ class Payment_Adapter_Liddie implements FOSSBilling\InjectionAwareInterface
         $returnUrl = is_string($this->config['redirect_url'] ?? null) ? $this->config['redirect_url'] : '';
         $cancelUrl = is_string($this->config['invoice_url'] ?? null) ? $this->config['invoice_url'] : $returnUrl;
         $urls = new CheckoutUrls($returnUrl, $cancelUrl);
-        $view = (new CheckoutFlow($gateway))->view($invoiceId, $requested, $urls);
+        $view = (new CheckoutFlow($gateway))->view($invoiceId, $requested, $urls, $this->requestedSwitchToken());
 
         $renderer = new CheckoutRenderer(
             rtrim($this->di['tools']->url('/library/Payment/Adapter/Liddie/assets'), '/') . '/',
@@ -193,6 +193,18 @@ class Payment_Adapter_Liddie implements FOSSBilling\InjectionAwareInterface
         $value = $request->query->get('currency');
 
         return is_string($value) && preg_match('/^[A-Z0-9_]{2,20}$/D', $value) === 1 ? $value : null;
+    }
+
+    /** The confirm token of a coin switch (CheckoutFlow::switchToken), when the payer clicked the confirm link. */
+    private function requestedSwitchToken(): ?string
+    {
+        $request = $this->di['request'] ?? null;
+        if (!is_object($request) || !isset($request->query)) {
+            return null;
+        }
+        $value = $request->query->get('confirm_switch');
+
+        return is_string($value) && preg_match('/^[a-f0-9]{32}$/D', $value) === 1 ? $value : null;
     }
 
     private static function adminDescription(): string
