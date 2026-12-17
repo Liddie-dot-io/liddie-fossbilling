@@ -38,6 +38,26 @@ dependencies at runtime).
 
 To build the zip from a checkout: `php bin/build-package.php` (output in `dist/`).
 
+## Upgrade
+
+Your gateway settings, keys and the `liddie_*` tables live in the database and are kept.
+
+1. Download the new `liddie-fossbilling-<version>.zip`.
+2. Back up the current `library/Payment/Adapter/Liddie/` and `modules/Liddie/` folders and
+   the database, as for any FOSSBilling update.
+3. Delete those two folders, then unzip the new release into the FOSSBilling root. Deleting
+   first removes files the new release no longer ships.
+4. Do not deactivate or uninstall the module or remove the payment gateway to upgrade:
+   uninstalling deletes the module files, and removing the gateway deletes its settings.
+5. Open **Extensions > Liddie** and click **Test connection**. Opening this page records
+   the new version, so the **Extensions** list shows it. The next cron run records it as
+   well. New `liddie_*` columns are added on the first request.
+6. Pay a small sandbox invoice if you use test mode (see "Verify the installation").
+
+FOSSBilling records a module's version only when the module is activated. Releases before
+0.2.0 do not record it, so after an upgrade from them the list shows the new version
+from the first cron run or Liddie page visit on 0.2.0.
+
 ## Configure
 
 1. In the Liddie dashboard, create an API key (Developers, API keys). Use a `lid_test_`

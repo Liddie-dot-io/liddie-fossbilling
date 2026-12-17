@@ -12,6 +12,7 @@ namespace Box\Mod\Liddie;
 
 use FOSSBilling\InjectionAwareInterface;
 use LiddieFOSSBilling\Admin\Dashboard;
+use LiddieFOSSBilling\Admin\InstalledVersion;
 use LiddieFOSSBilling\Admin\Maintenance;
 use LiddieFOSSBilling\Admin\StoreAlerts;
 use LiddieFOSSBilling\Db\Schema;
@@ -83,6 +84,8 @@ class Service implements InjectionAwareInterface
             $service = new self();
             $service->setDi($di);
             $service->runPaymentCheck();
+            // After an upgrade of the extension files, the Extensions list shows the new version.
+            InstalledVersion::record(FossFactory::database($di));
         } catch (\Throwable $e) {
             $di['logger']->err('Liddie: the scheduled payment check failed: ' . $e::class);
         }
@@ -194,6 +197,7 @@ class Service implements InjectionAwareInterface
     public function overview(): array
     {
         $di = $this->requireDi();
+        InstalledVersion::record(FossFactory::database($di));
         $primary = FossFactory::primaryGateway($di);
         $dashboard = new Dashboard(FossFactory::database($di));
         $configured = false;

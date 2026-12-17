@@ -23,4 +23,28 @@ final class VersionTest extends TestCase
         self::assertStringContainsString('## [' . LiddieGateway::VERSION . '] - ', (string) file_get_contents($root . '/CHANGELOG.md'));
         self::assertStringContainsString('| Latest version | ' . LiddieGateway::VERSION . ' |', (string) file_get_contents($root . '/docs/extension-directory.md'));
     }
+
+    /**
+     * FB-V2-04: FOSSBilling records a module's version only when it is activated, so after
+     * the files were upgraded the Extensions list kept showing 0.1.1. The module records the
+     * version of the files it runs (cron run and Liddie page), on its own row only.
+     */
+    public function testTheRecordedExtensionVersionFollowsTheInstalledFiles(): void
+    {
+        $db = new \LiddieFOSSBilling\Db\PdoDatabase(new \PDO('sqlite::memory:'));
+        $db->execute('CREATE TABLE extension (id INTEGER PRIMARY KEY, type TEXT, name TEXT, status TEXT, version TEXT)');
+        $db->execute("INSERT INTO extension (type, name, status, version) VALUES ('mod', 'liddie', 'installed', '0.1.1'), ('mod', 'other', 'installed', '0.1.1'), ('theme', 'liddie', 'installed', '0.1.1')");
+
+        self::assertTrue(\LiddieFOSSBilling\Admin\InstalledVersion::record($db));
+        self::assertFalse(\LiddieFOSSBilling\Admin\InstalledVersion::record($db), 'Nothing to do the second time');
+
+        $versions = [];
+        foreach ($db->fetchAll('SELECT type, name, version FROM extension ORDER BY id') as $row) {
+            $versions[] = \LiddieFOSSBilling\Db\Row::str($row['type'] ?? null) . '/' . \LiddieFOSSBilling\Db\Row::str($row['name'] ?? null) . ' ' . \LiddieFOSSBilling\Db\Row::str($row['version'] ?? null);
+        }
+        self::assertSame(['mod/liddie ' . LiddieGateway::VERSION, 'mod/other 0.1.1', 'theme/liddie 0.1.1'], $versions);
+
+        $inactive = new \LiddieFOSSBilling\Db\PdoDatabase(new \PDO('sqlite::memory:'));
+        self::assertFalse(\LiddieFOSSBilling\Admin\InstalledVersion::record($inactive), 'No extension table: nothing happens, nothing throws');
+    }
 }
