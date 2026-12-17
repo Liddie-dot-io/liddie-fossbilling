@@ -29,8 +29,9 @@ dependencies at runtime).
 
 1. Download `liddie-fossbilling-<version>.zip` from the releases page.
 2. Unzip it into the FOSSBilling root, so that `library/Payment/Adapter/Liddie/` and
-   `modules/Liddie/` land next to the existing folders. The `liddie-docs/` folder holds
-   this README, the changelog and the license; it is not needed at runtime.
+   `modules/Liddie/` land next to the existing folders. This README, the changelog and the
+   license are inside `library/Payment/Adapter/Liddie/`; the zip adds no other top-level
+   folder to your FOSSBilling root.
 3. In the admin area, open **Extensions**, find **Liddie** and click **Activate**. This
    creates the `liddie_*` tables.
 4. Open **System > Payment gateways > New payment gateway** and install **Liddie**.
@@ -51,6 +52,8 @@ To build the zip from a checkout: `php bin/build-package.php` (output in `dist/`
    - choose the **Currencies offered at checkout** (none lets the payer choose on the
      Liddie checkout page); every currency has a minimum payment amount;
    - optionally set the payment lifetime;
+   - optionally change the **Title** the payer sees to a plain description such as
+     "Cryptocurrency" (the payment page names Liddie and shows the currency logos);
    - set **Accepted Currencies** to the currency of your Liddie account (USD or EUR);
    - enable the gateway and **Allow One Time Payments**.
 5. Open **Extensions > Liddie** and click **Test connection**.
@@ -99,8 +102,8 @@ reach Liddie and it retries as usual.
 
 1. Test mode on, sandbox key and secret saved, **Test connection** says "Connected" with
    no warnings.
-2. Create an invoice in USD or EUR of at least 25.00 and open its payment page as the
-   client; pick a currency and continue to the Liddie checkout.
+2. Create an invoice in your Liddie display currency (USD or EUR) of at least 25.00 and open
+   its payment page as the client; pick a currency and continue to the Liddie checkout.
 3. In the Liddie sandbox, simulate the payment; the invoice becomes **Paid** within seconds
    (webhook) or at the next cron run (payment check).
 4. Run the check by hand at any time: `php console.php liddie:reconcile`.
@@ -109,23 +112,38 @@ reach Liddie and it retries as usual.
 
 | Symptom | Cause and fix |
 |---------|---------------|
-| The payer sees "This amount is below the minimum for the selected payment method (25.00 USD)." | Each currency has a minimum payment amount. The payer can pick another currency on the same page, or the invoice total must be higher. |
-| The payer sees "This payment method is not available right now." | The keys are missing or wrong, or the invoice currency is not the display currency of your Liddie account. **Extensions > Liddie** and **Test connection** name the problem (for example "the invoice is in USD, but your Liddie display currency is EUR"); fix it, then the next payment clears the warning. |
-| The payer sees "This amount is below the minimum for the selected payment method." without a figure | The invoice is not in USD. Liddie publishes its minimums in USD, so the figure is only shown on USD invoices. |
+| The payer sees "This invoice is below the minimum payment of 4.60 EUR for LTC." | Each currency has a minimum payment amount, shown under each currency on the payment page; currencies whose minimum the invoice cannot reach are disabled. The payer can pick another currency, or the invoice total must be higher. **Extensions > Liddie** lists the minimum of each offered currency. |
+| The payer sees "This invoice is below the minimum payment of every currency offered." | The invoice total is below the lowest minimum of all the offered currencies, so no payment is started. Raise the invoice total or offer a currency with a lower minimum. |
+| The payer sees "Crypto payment is not available for invoices in USD." | The invoice currency is not your Liddie display currency (Liddie takes USD or EUR, and only the display currency of your account). **Extensions > Liddie** shows the refusal; change the display currency in the Liddie dashboard or the **Accepted Currencies** of the gateway. The payment page stops offering the coins for that currency for 15 minutes after a refusal. |
+| The payer sees "This payment method is not available right now." | The keys are missing or wrong, or the Liddie module is deactivated. The FOSSBilling log and **Extensions > Liddie** name the problem. |
 | The payer sees "This amount may be below the minimum for the selected payment method." | Liddie refused the payment without saying why, and the invoice total is close to the published minimum (converted at an estimated exchange rate). The payer can pick another currency, or the invoice total must be higher. |
 | **Test connection** answers "Connected" with warnings | The key works, but the setup makes Liddie refuse some invoices: an accepted currency that is not your Liddie display currency, or a refusal already recorded. Follow the text of each warning. |
 | **Test connection**: "The Liddie network edge answered with a security challenge instead of the API." | The Liddie edge challenged the request from your server. The extension never tries to get around it: wait a few minutes and try again. If it persists, contact Liddie support with your server's public IP address. |
 | Invoices stay unpaid after a payment | Check that the webhook URL in the Liddie dashboard is the IPN Callback URL of this gateway, that FOSSBilling is reachable over HTTPS, and that the cron job runs (**Extensions > Liddie** shows the last cron run). |
 | "Too many requests" on the invoice payment page | FOSSBilling limits payment page loads per IP address (`invoice_payment_ip`, 10 an hour by default). Adjust `rate_limiter.policies` in `config.php` if your clients need more. |
 | An invoice is listed under "Needs review" | Read its latest note: an underpaid payment, a repeat deposit or a payment that does not match the invoice. Settle it by hand (refund or apply), then click **Mark reviewed**. |
-| "Awaiting application" is not 0 | A verified payment could not be applied to its invoice yet (for example a database error). The next cron run retries it; the FOSSBilling log has the reason. |
+| "Awaiting application" is not 0 | A verified payment could not be applied to its invoice yet (for example a database error). The next cron run retries it; the invoice notes and the FOSSBilling log have the reason. |
+
+## Deactivate or uninstall
+
+- Deactivating the **Liddie** module (Extensions) stops the scheduled payment check and the
+  admin page. The gateway then refuses to start new payments, because a payment whose
+  webhook is lost would never be applied. Payments already started still settle by webhook.
+- Uninstalling the module keeps the `liddie_invoice`, `liddie_payment`, `liddie_note`,
+  `liddie_event` and `liddie_meta` tables as the audit trail of past payments. Drop them by
+  hand only when you no longer need that record.
+- Remove the Liddie payment gateway under **System > Payment gateways** before deleting the
+  `library/Payment/Adapter/Liddie/` and `modules/Liddie/` folders.
 
 ## Development
 
 ```sh
 composer install
+composer check             # lint + PHPStan + unit tests (run before every release)
 composer test              # PHPUnit unit suite: real core and SDK, SQLite, fakes that lie
-composer analyse           # PHPStan level max
+composer analyse           # PHPStan: level max for the adapter, level 5 for the FOSSBilling glue
+composer lint              # php -l and the coding-standard checks (bin/lint.php)
+composer test:integration  # the integration script inside the plugin-lab container
 ```
 
 `tests/Integration/container-integration.php` runs inside a FOSSBilling container against

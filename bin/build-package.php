@@ -5,7 +5,8 @@ declare(strict_types=1);
 /*
  * Builds dist/liddie-fossbilling-<version>.zip: the contents of src/ laid out exactly as
  * they go into the FOSSBilling root (library/Payment/Adapter/Liddie and modules/Liddie),
- * plus LICENSE, README.md and CHANGELOG.md. Deterministic file order and timestamps.
+ * plus LICENSE, README.md and CHANGELOG.md inside library/Payment/Adapter/Liddie.
+ * Deterministic file order and timestamps.
  *
  *   php bin/build-package.php
  */
@@ -35,7 +36,8 @@ foreach ($iterator as $file) {
     }
 }
 foreach (['LICENSE', 'README.md', 'CHANGELOG.md'] as $doc) {
-    $files['liddie-docs/' . $doc] = $root . '/' . $doc;
+    // Inside the adapter folder, not a new folder in the FOSSBilling web root.
+    $files['library/Payment/Adapter/Liddie/' . $doc] = $root . '/' . $doc;
 }
 ksort($files, SORT_STRING);
 

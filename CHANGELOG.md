@@ -6,6 +6,43 @@ All notable changes to Liddie for FOSSBilling are documented here. The format fo
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-17
+
+### Fixed
+
+- The payment page of a paid invoice says it is paid, instead of offering the coin picker
+  and then "This order cannot be paid"; a closed invoice says it can no longer be paid.
+- Minimum payments are enforced on the payment page: each currency shows its minimum,
+  currencies the invoice cannot reach are disabled, an invoice below every minimum says so
+  before any request, and a refusal below the minimum names the figure in the invoice
+  currency (a figure from Liddie is used only when it agrees with the published minimum).
+- An invoice in a currency Liddie does not take for this account (another fiat, or not the
+  display currency) gets a clear message instead of "not available right now".
+- A partially paid payment and a new payment that replaced an expired one are explained to
+  the payer, and the payment page no longer redirects automatically in those cases.
+- Setup problems are never shown to payers: they get a generic text, the problems go to the
+  FOSSBilling log (they were never logged before), and an IPN answers 503 so Liddie retries.
+- New payments are refused while the Liddie module is deactivated.
+- The scheduled check logs and notes why a verified payment could not be applied, refreshes
+  the cached minimum payments, and holds a client currency mismatch for review instead of
+  retrying it forever. Invoice totals are converted without float rounding.
+- Invoice notes say "invoice" and name the currency; the orphan-payment note from the core is
+  merged into the adapter's note instead of repeating it.
+- The `liddie_meta.value` column is widened to TEXT (cached minimums no longer fail on MySQL).
+- Admin page: invoice status and Liddie payment state in separate columns, offered currencies
+  by name with their minimum, Tabler alerts, a connection test that does not repeat the page
+  warnings, one row of header actions, script strings escaped for JavaScript and a message
+  when copying the webhook URL fails.
+- The release zip puts the README, changelog and license inside
+  `library/Payment/Adapter/Liddie/` instead of a new top-level `liddie-docs/` folder.
+- Removed an unused coin logo (`assets/coins/base.svg`).
+
+### Added
+
+- `composer check` (lint, PHPStan for the adapter and the FOSSBilling glue, unit tests),
+  `composer lint`, and a `composer test:integration` that runs the integration script in
+  the lab container. README sections on minimums, display currency and uninstalling.
+
 ### Changed
 
 - The bundled Liddie plugin core is rebuilt from core commit 109a29d (`liddie-core/`):

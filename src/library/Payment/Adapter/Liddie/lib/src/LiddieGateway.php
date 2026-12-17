@@ -28,7 +28,7 @@ use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Port\Logger;
 final class LiddieGateway
 {
     public const PLATFORM = 'fossbilling';
-    public const VERSION = '0.1.1';
+    public const VERSION = '0.1.2';
 
     private readonly InvoiceOrderStore $orders;
     private readonly EventStore $events;
