@@ -5,17 +5,31 @@ declare(strict_types=1);
 namespace LiddieFOSSBilling\Checkout;
 
 use LiddieFOSSBilling\Admin\StoreAlerts;
+use LiddieFOSSBilling\Billing\InvoiceSnapshot;
 use LiddieFOSSBilling\I18n\Text;
 use LiddieFOSSBilling\LiddieGateway;
+use LiddieFOSSBilling\Store\InvoiceOrderStore;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Api\ApiFailure;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Domain\CheckoutUrls;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Domain\CustomerStatus;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Domain\Outcome;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Service\PaymentCreationFailed;
+use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Service\PaymentCreator;
+use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Support\Decimal;
 
 /**
  * The invoice payment step (FOSSBilling calls the adapter's getHtml()).
  *
+ * Decided locally first, without a Liddie request:
+ * - A paid invoice shows that it is paid; a cancelled or refunded one says it can no longer
+ *   be paid. Neither ever shows the coin picker or starts a payment.
+ * - An invoice currency Liddie cannot take (not USD or EUR, or not the account's display
+ *   currency as Liddie stated it in a recent refusal) is refused with a clear text, no picker.
+ * - Each coin is compared with its minimum payment (Minimums: the published list, cached,
+ *   and the exact figure of recent coded refusals). A coin certainly below its minimum is
+ *   disabled and shows the minimum; when every coin is below, the payer is told so.
+ *
+ * Then:
  * - The merchant offers several coins: the payer picks one first (a GET form back to the
  *   same FOSSBilling payment page), then the payment is created for that coin.
  * - One coin, or none (the payer chooses on the Liddie checkout): the payment is created at once.
@@ -24,22 +38,76 @@ use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Service\PaymentCreationFailed;
  *   first asks to confirm (a deposit may already be on its way): only the confirm link,
  *   which carries a token bound to the invoice, the open payment and the new coin, cancels
  *   the open payment. A plain GET (a prefetcher, a forwarded link) never cancels anything.
- * - A refusal (for example a total below the minimum of the coin) is shown as a clear,
- *   safe message and the payer can pick another coin; the invoice stays unpaid. A refusal
- *   caused by the store's setup (display currency, key) is also recorded for the admin page.
+ * - A refusal is shown as a clear, safe message; a below-minimum refusal quotes the minimum
+ *   Liddie stated and leaves the other coins to pick. A refusal caused by the store's setup
+ *   (display currency, key) is also recorded for the admin page.
  */
 final class CheckoutFlow
 {
     /** Open statuses in which nothing was received: the payment may be replaced. */
     private const UNFUNDED = ['AWAITING_CURRENCY', 'WAITING'];
 
+    /** Refusals that every other coin would get too: the picker is not offered again. */
+    private const STORE_LEVEL = [
+        PaymentCreationFailed::NOT_CONFIGURED,
+        PaymentCreationFailed::CONFIGURATION,
+        PaymentCreationFailed::UNSUPPORTED_CURRENCY,
+        PaymentCreationFailed::INVALID_AMOUNT,
+        PaymentCreationFailed::ORDER_NOT_FOUND,
+        PaymentCreationFailed::ORDER_NOT_PAYABLE,
+        PaymentCreationFailed::ORDER_CHANGED,
+    ];
+
+    /** How long a display-currency refusal is trusted to refuse that invoice currency locally. */
+    public const CURRENCY_REFUSAL_SECONDS = 900;
+
+    /** @var array<string, array<string, mixed>> Payments read back during this request (display reuse only). */
+    private array $read = [];
+
     public function __construct(private readonly LiddieGateway $gateway)
     {
     }
 
-    public function view(int $invoiceId, ?string $requestedCoin, CheckoutUrls $urls, ?string $switchToken = null): CheckoutView
+    /**
+     * @param bool $acceptNewPayments False when the Liddie module (the scheduled payment check) is
+     *     not active: no payment is started, because a lost webhook would never be applied.
+     */
+    public function view(int $invoiceId, ?string $requestedCoin, CheckoutUrls $urls, ?string $switchToken = null, bool $acceptNewPayments = true): CheckoutView
     {
+        $invoice = $this->gateway->billing()->invoice($invoiceId);
+        if ($invoice === null) {
+            return self::refused(PaymentCreationFailed::ORDER_NOT_FOUND, Text::forCreationFailure(new PaymentCreationFailed(PaymentCreationFailed::ORDER_NOT_FOUND, 'not found')));
+        }
+        $closed = $this->closedInvoice($invoice);
+        if ($closed !== null) {
+            return $closed;
+        }
+        if (!$acceptNewPayments) {
+            $this->gateway->logger()->log('warning', 'Checkout: the Liddie module is not active, so no payment is started (activate it under Extensions)', ['invoiceId' => $invoiceId]);
+
+            return self::refused(PaymentCreationFailed::NOT_CONFIGURED, Text::forCreationFailure(new PaymentCreationFailed(PaymentCreationFailed::NOT_CONFIGURED, 'module inactive')));
+        }
+        $currencyRefusal = $this->currencyRefusal($invoice);
+        if ($currencyRefusal !== null) {
+            return $currencyRefusal;
+        }
+
         $coins = $this->gateway->config()->payCurrencies;
+        $order = $this->gateway->orders()->find((string) $invoiceId);
+        $paymentIdsBefore = $order->paymentIds ?? [];
+        // With a payment already attached, the payer may be resuming it: the minimums are only
+        // shown, never enforced locally (Liddie decides; a funded payment is never blocked).
+        $enforce = $paymentIdsBefore === [];
+        $minimums = [];
+        foreach ($coins as $coin) {
+            $minimums[$coin] = $this->gateway->minimums()->forCoin($coin, $invoice->currency, $invoice->total);
+        }
+        $blocked = $enforce ? array_values(array_filter($coins, static fn (string $c): bool => $minimums[$c]->isBelow())) : [];
+
+        if (\count($coins) > 1 && \count($blocked) === \count($coins)) {
+            return self::refused(PaymentCreationFailed::BELOW_MINIMUM, Text::allBelowMinimum(self::lowest($minimums)), 'warning');
+        }
+
         $selected = null;
         if (\count($coins) === 1) {
             $selected = $coins[0];
@@ -47,13 +115,20 @@ final class CheckoutFlow
             $selected = $requestedCoin;
         }
         if (\count($coins) > 1 && $selected === null) {
-            return new CheckoutView(CheckoutView::CHOOSE, $coins);
+            return new CheckoutView(CheckoutView::CHOOSE, $coins, null, null, null, null, false, null, null, null, $minimums, null, $blocked);
         }
-        $invoice = $this->gateway->billing()->invoice($invoiceId);
-        $invoiceCurrency = $invoice?->currency;
+
+        // Certainly below the minimum: refused here, without a Liddie request.
+        $local = $selected !== null ? ($minimums[$selected] ?? MinimumStatus::unknown()) : ($enforce ? $this->gateway->minimums()->forAnyCoin($invoice->currency, $invoice->total) : MinimumStatus::unknown());
+        if ($enforce && $local->isBelow()) {
+            $this->gateway->logger()->log('info', 'Checkout: the invoice total is below the minimum payment; no payment was requested', ['invoiceId' => $invoiceId, 'payCurrency' => $selected ?? 'any']);
+            $alternatives = \count($coins) > 1;
+
+            return new CheckoutView(CheckoutView::REFUSED, $alternatives ? $coins : [], $selected, Text::belowMinimum($local->minimum, $selected, $alternatives), 'warning', null, false, PaymentCreationFailed::BELOW_MINIMUM, null, null, $minimums, null, $blocked);
+        }
 
         try {
-            if ($selected !== null && \count($coins) > 1 && $invoice !== null) {
+            if ($selected !== null && \count($coins) > 1) {
                 $open = $this->unfundedPaymentInOtherCoin($invoiceId, $selected);
                 if ($open !== null) {
                     $expected = self::switchToken($invoice->hash, $invoiceId, $open['paymentId'], $selected);
@@ -66,26 +141,30 @@ final class CheckoutFlow
             }
             $result = $this->gateway->core($selected)->paymentCreator()->start((string) $invoiceId, $urls);
         } catch (PaymentCreationFailed $e) {
-            if ($invoiceCurrency !== null) {
-                $this->alerts()->recordCreationFailure($e, $invoiceId, $invoiceCurrency);
-            }
-
-            return new CheckoutView(CheckoutView::REFUSED, $coins, $selected, Text::forCreationFailure($e, $invoiceCurrency), $e->reason === PaymentCreationFailed::BELOW_MINIMUM ? 'warning' : 'danger', null, false, $e->reason);
+            return $this->creationRefused($e, $invoice, $coins, $selected, $minimums, $blocked);
         } catch (ApiFailure $e) {
             $this->gateway->logger()->log('warning', 'Checkout: could not check the existing payment: ' . $e->getMessage(), ['invoiceId' => $invoiceId, 'kind' => $e->kind->value]);
 
-            return new CheckoutView(CheckoutView::REFUSED, $coins, $selected, Text::forCreationFailure(new PaymentCreationFailed(PaymentCreationFailed::TEMPORARY, 'temporary')), 'danger', null, false, PaymentCreationFailed::TEMPORARY);
+            return new CheckoutView(CheckoutView::REFUSED, $coins, $selected, Text::forCreationFailure(new PaymentCreationFailed(PaymentCreationFailed::TEMPORARY, 'temporary')), 'danger', null, false, PaymentCreationFailed::TEMPORARY, null, null, $minimums, null, $blocked);
         }
 
         if ($result->checkoutUrl !== null) {
-            if (!$result->reused && $invoiceCurrency !== null) {
-                $this->alerts()->recordCreated($invoiceCurrency);
+            if (!$result->reused) {
+                $this->alerts()->recordCreated($invoice->currency);
             }
 
             // The core may keep the payer on a funded payment in another coin: show the coin really used.
             $used = $result->payCurrency !== null && \in_array($result->payCurrency, $coins, true) ? $result->payCurrency : $selected;
+            $notice = null;
+            if ($result->reused) {
+                $notice = $this->partialNotice($invoiceId, $result->paymentId, $used);
+            } elseif ($paymentIdsBefore !== [] && $switchToken === null) {
+                // A new payment replaced one that expired or was cancelled: the payer must not
+                // pay the old address, so say so and do not redirect automatically.
+                $notice = Text::previousPaymentClosed();
+            }
 
-            return new CheckoutView(CheckoutView::REDIRECT, $coins, $used, null, null, $result->checkoutUrl, $result->reused);
+            return new CheckoutView(CheckoutView::REDIRECT, $coins, $used, null, null, $result->checkoutUrl, $result->reused, null, null, null, [], $notice);
         }
         $outcome = $result->settledOutcome ?? Outcome::Pending;
         $status = CustomerStatus::fromOutcome($outcome);
@@ -104,6 +183,164 @@ final class CheckoutFlow
     }
 
     /**
+     * A paid, cancelled or refunded invoice: what to show instead of a payment step. Null when
+     * the invoice is still awaiting payment.
+     */
+    private function closedInvoice(InvoiceSnapshot $invoice): ?CheckoutView
+    {
+        if ($invoice->status === InvoiceSnapshot::PAID) {
+            return new CheckoutView(CheckoutView::STATUS, [], null, Text::forStatus(CustomerStatus::Paid), 'success');
+        }
+        if (!$invoice->isUnpaid()) {
+            return self::refused(PaymentCreationFailed::ORDER_NOT_PAYABLE, Text::forCreationFailure(new PaymentCreationFailed(PaymentCreationFailed::ORDER_NOT_PAYABLE, 'closed')));
+        }
+        // Liddie verified a payment and the adapter moved the invoice to paid; FOSSBilling is
+        // still applying it (the scheduled check finishes it). Never start another payment.
+        $row = $this->gateway->orders()->row($invoice->id);
+        if (($row['state'] ?? null) === InvoiceOrderStore::STATE_PAID) {
+            return new CheckoutView(CheckoutView::STATUS, [], null, Text::forStatus(CustomerStatus::Processing), 'info');
+        }
+
+        return null;
+    }
+
+    /** The invoice currency cannot be paid with Liddie: refuse without a request and without the picker. */
+    private function currencyRefusal(InvoiceSnapshot $invoice): ?CheckoutView
+    {
+        $currency = strtoupper($invoice->currency);
+        $unsupported = !\in_array($currency, PaymentCreator::SUPPORTED_FIAT, true)
+            || $this->alerts()->displayCurrencyRefusing($currency, self::CURRENCY_REFUSAL_SECONDS) !== null;
+
+        return $unsupported
+            ? self::refused(PaymentCreationFailed::UNSUPPORTED_CURRENCY, Text::unsupportedCurrency($currency))
+            : null;
+    }
+
+    /**
+     * @param list<string> $coins
+     * @param array<string, MinimumStatus> $minimums
+     * @param list<string> $blocked
+     */
+    private function creationRefused(PaymentCreationFailed $e, InvoiceSnapshot $invoice, array $coins, ?string $selected, array $minimums, array $blocked): CheckoutView
+    {
+        $this->alerts()->recordCreationFailure($e, $invoice->id, $invoice->currency);
+        $reason = self::isDisplayCurrencyRefusal($e) ? PaymentCreationFailed::UNSUPPORTED_CURRENCY : $e->reason;
+        if (\in_array($reason, self::STORE_LEVEL, true)) {
+            return self::refused($reason, Text::forCreationFailure(new PaymentCreationFailed($reason, 'refused'), $invoice->currency));
+        }
+
+        $figure = null;
+        if ($reason === PaymentCreationFailed::BELOW_MINIMUM) {
+            $coded = CodedMinimum::fromFailure($e);
+            if ($coded !== null && $coded->currency === strtoupper($invoice->currency) && ($selected === null || $this->gateway->minimums()->corroborated($selected, $coded))) {
+                $figure = $coded;
+                if ($selected !== null) {
+                    $this->gateway->minimums()->learn($selected, $coded);
+                    $minimums[$selected] = $this->gateway->minimums()->forCoin($selected, $invoice->currency, $invoice->total);
+                }
+            } elseif ($selected !== null) {
+                $figure = ($minimums[$selected] ?? null)?->minimum;
+            } else {
+                $figure = $this->gateway->minimums()->forAnyCoin($invoice->currency, $invoice->total)->minimum;
+            }
+            if ($figure === null && $e->minimumUsd !== null) {
+                $figure = CodedMinimum::of($e->minimumUsd, 'USD');
+            }
+        }
+        if ($selected !== null && \in_array($reason, [PaymentCreationFailed::BELOW_MINIMUM, PaymentCreationFailed::REJECTED], true) && !\in_array($selected, $blocked, true)) {
+            $blocked[] = $selected;
+        }
+        $alternatives = \count($coins) > 1 && \count($blocked) < \count($coins);
+        $message = Text::forCreationFailure(new PaymentCreationFailed($reason, 'refused', null, $e->minimumUsd, $e->minimumCertain), $invoice->currency, $figure, $selected, $alternatives);
+
+        return new CheckoutView(CheckoutView::REFUSED, $alternatives ? $coins : [], $selected, $message, $reason === PaymentCreationFailed::BELOW_MINIMUM ? 'warning' : 'danger', null, false, $reason, null, null, $minimums, null, $blocked);
+    }
+
+    /** Liddie refused the invoice currency because it is not the account's display currency. */
+    private static function isDisplayCurrencyRefusal(PaymentCreationFailed $e): bool
+    {
+        $api = $e->getPrevious();
+
+        return $e->reason === PaymentCreationFailed::CONFIGURATION && $api instanceof ApiFailure && $api->errorCode === 'DISPLAY_CURRENCY_CHANGED';
+    }
+
+    /**
+     * When the reused payment already received part of the amount: what was received and
+     * what is still due, read back from Liddie (display only). Null for an unfunded payment.
+     */
+    private function partialNotice(int $invoiceId, string $paymentId, ?string $coin): ?string
+    {
+        $recorded = null;
+        foreach ($this->gateway->events()->keysForInvoice($invoiceId) as $key) {
+            $prefix = 'liddie:' . $invoiceId . ':partial:' . $paymentId . ':';
+            if (str_starts_with($key, $prefix)) {
+                $amount = substr($key, \strlen($prefix));
+                if (Decimal::isPlainDecimal($amount) && ($recorded === null || Decimal::compare($amount, $recorded) > 0)) {
+                    $recorded = Decimal::normalize($amount);
+                }
+            }
+        }
+        if ($recorded === null || $coin === null) {
+            return null;
+        }
+        $received = $recorded;
+        $due = null;
+        try {
+            $payment = $this->read[$paymentId] ?? $this->gateway->api()->getPayment($paymentId);
+            $amount = Decimal::field($payment, 'amount');
+            $paid = Decimal::field($payment, 'amountPaid');
+            if (($payment['currency'] ?? null) === $coin && $amount !== null && $paid !== null && Decimal::isPositive($paid) && Decimal::compare($amount, $paid) > 0) {
+                $received = $paid;
+                $due = self::subtract($amount, $paid);
+            }
+        } catch (ApiFailure $e) {
+            $this->gateway->logger()->log('info', 'Checkout: could not read the partial payment back; showing the amount recorded', ['invoiceId' => $invoiceId, 'kind' => $e->kind->value]);
+        }
+
+        return Text::partiallyPaid($received, $due, $coin);
+    }
+
+    /** $a - $b for plain decimals with $a > $b, exact. */
+    private static function subtract(string $a, string $b): string
+    {
+        [$ai, $af] = array_pad(explode('.', Decimal::normalize($a), 2), 2, '');
+        [$bi, $bf] = array_pad(explode('.', Decimal::normalize($b), 2), 2, '');
+        $scale = max(\strlen($af), \strlen($bf));
+        $x = ltrim($ai . str_pad($af, $scale, '0'), '0');
+        $y = str_pad(ltrim($bi . str_pad($bf, $scale, '0'), '0'), \strlen($x), '0', STR_PAD_LEFT);
+        $result = '';
+        $borrow = 0;
+        for ($i = \strlen($x) - 1; $i >= 0; $i--) {
+            $digit = (int) $x[$i] - (int) $y[$i] - $borrow;
+            $borrow = $digit < 0 ? 1 : 0;
+            $result = (string) ($digit + 10 * $borrow) . $result;
+        }
+        $result = str_pad($result, $scale + 1, '0', STR_PAD_LEFT);
+
+        return Decimal::normalize($scale > 0 ? substr($result, 0, -$scale) . '.' . substr($result, -$scale) : $result);
+    }
+
+    /** @param array<string, MinimumStatus> $minimums */
+    private static function lowest(array $minimums): ?CodedMinimum
+    {
+        $lowest = null;
+        foreach ($minimums as $status) {
+            $figure = $status->minimum;
+            if ($figure !== null && ($lowest === null || ($figure->currency === $lowest->currency && Decimal::compare($figure->amount, $lowest->amount) < 0))) {
+                $lowest = $figure;
+            }
+        }
+
+        return $lowest;
+    }
+
+    /** @param 'danger'|'warning' $tone */
+    private static function refused(string $reason, string $message, string $tone = 'danger'): CheckoutView
+    {
+        return new CheckoutView(CheckoutView::REFUSED, [], null, $message, $tone, null, false, $reason);
+    }
+
+    /**
      * The latest payment of the invoice when it is open, unfunded and in another coin.
      *
      * @return array{paymentId: string, currency: string}|null
@@ -116,7 +353,7 @@ final class CheckoutFlow
         if ($order === null || $latest === null || !$order->state->canBecomePaid()) {
             return null;
         }
-        $payment = $this->gateway->api()->getPayment($latest);
+        $payment = $this->read[$latest] = $this->gateway->api()->getPayment($latest);
         $status = \is_string($payment['status'] ?? null) ? $payment['status'] : '';
         $currency = \is_string($payment['currency'] ?? null) && preg_match('/^[A-Z0-9_]{2,20}$/D', $payment['currency']) === 1 ? $payment['currency'] : null;
         if ($currency === null || $currency === $coin || !\in_array($status, self::UNFUNDED, true)) {

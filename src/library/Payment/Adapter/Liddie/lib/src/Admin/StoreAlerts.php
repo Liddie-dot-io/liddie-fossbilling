@@ -76,6 +76,32 @@ final class StoreAlerts
     }
 
     /**
+     * The display currency Liddie named when it last refused an invoice in $invoiceCurrency,
+     * if that refusal is at most $maxAgeSeconds old and named another currency. The checkout
+     * then refuses that invoice currency locally instead of asking Liddie again; once the
+     * record is older, the next checkout asks Liddie again (the merchant may have fixed it).
+     */
+    public function displayCurrencyRefusing(string $invoiceCurrency, int $maxAgeSeconds): ?string
+    {
+        $currency = strtoupper($invoiceCurrency);
+        foreach ($this->all() as $alert) {
+            if ($alert['kind'] !== self::KIND_CURRENCY || $alert['invoiceCurrency'] !== $currency || $alert['displayCurrency'] === null || $alert['displayCurrency'] === $currency) {
+                continue;
+            }
+            $at = \DateTimeImmutable::createFromFormat('!Y-m-d H:i:s', $alert['at'], new \DateTimeZone('UTC'));
+            if ($at === false) {
+                continue;
+            }
+            $age = $this->clock->now()->getTimestamp() - $at->getTimestamp();
+            if ($age >= 0 && $age <= $maxAgeSeconds) {
+                return $alert['displayCurrency'];
+            }
+        }
+
+        return null;
+    }
+
+    /**
      * @return list<array{kind: string, invoiceId: int, invoiceCurrency: ?string, displayCurrency: ?string, failure: ?string, at: string}>
      */
     public function all(): array

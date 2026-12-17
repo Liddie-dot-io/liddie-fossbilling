@@ -5,11 +5,13 @@ declare(strict_types=1);
 namespace LiddieFOSSBilling\Tests\Unit;
 
 use LiddieFOSSBilling\Checkout\CheckoutRenderer;
+use LiddieFOSSBilling\Checkout\CodedMinimum;
+use LiddieFOSSBilling\Checkout\MinimumStatus;
 use LiddieFOSSBilling\Checkout\CheckoutView;
 use LiddieFOSSBilling\Checkout\CoinCatalogue;
 use LiddieFOSSBilling\I18n\Text;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Domain\CustomerStatus;
-use LiddieFOSSBilling\Vendor\Liddie\PluginCore\I18n\CustomerMessages;
+use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Service\MinimumCheck;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Service\PaymentCreationFailed;
 use PHPUnit\Framework\TestCase;
 
@@ -28,45 +30,45 @@ final class TextAndRendererTest extends TestCase
         'something-new',
     ];
 
-    public function testPayerTextsAreTheCanonicalCoreStrings(): void
+    public function testPayerTextsAreInvoiceWordingWithoutOrderOrStoreTerms(): void
     {
+        $texts = [];
         foreach (self::REASONS as $reason) {
-            $failure = new PaymentCreationFailed($reason, 'internal detail HTTP 500');
-            self::assertSame(CustomerMessages::forCreationFailure($failure), Text::forCreationFailure($failure), $reason);
+            $texts[] = Text::forCreationFailure(new PaymentCreationFailed($reason, 'internal detail HTTP 500'), 'EUR');
         }
         foreach (CustomerStatus::cases() as $status) {
-            self::assertSame(CustomerMessages::forStatus($status), Text::forStatus($status), $status->name);
+            $texts[] = Text::forStatus($status);
         }
-        self::assertSame(sprintf(CustomerMessages::BELOW_MINIMUM_WITH_AMOUNT, '25.00'), Text::belowMinimum('25'));
-        $uncertain = new PaymentCreationFailed(PaymentCreationFailed::BELOW_MINIMUM, 'internal', null, null, false);
-        self::assertSame(CustomerMessages::forCreationFailure($uncertain), Text::forCreationFailure($uncertain));
-        self::assertSame(CustomerMessages::POSSIBLY_BELOW_MINIMUM, Text::belowMinimum(null, false));
-        self::assertSame(sprintf(CustomerMessages::POSSIBLY_BELOW_MINIMUM_WITH_AMOUNT, '25.00'), Text::belowMinimum('25', false));
+        $texts[] = Text::belowMinimum(null);
+        $texts[] = Text::belowMinimum(null, 'LTC', true, false);
+        $texts[] = Text::allBelowMinimum(null);
+        foreach ($texts as $text) {
+            self::assertMatchesRegularExpression('/^[\x20-\x7E]+$/D', $text);
+            self::assertStringNotContainsString('internal detail', $text);
+            self::assertDoesNotMatchRegularExpression('/\border\b|\bstore\b|add items/i', $text, $text);
+        }
+        self::assertSame('Thank you. Your payment was received and this invoice is paid.', Text::forStatus(CustomerStatus::Paid));
+        self::assertSame('This invoice can no longer be paid. Please contact support.', Text::forCreationFailure(new PaymentCreationFailed(PaymentCreationFailed::ORDER_NOT_PAYABLE, 'x')));
     }
 
-    /** @return iterable<string, array{0: ?string, 1: ?string}> */
-    public static function amounts(): iterable
+    public function testBelowMinimumQuotesTheFigureAndTheCoinInTheInvoiceCurrency(): void
     {
-        yield 'integer' => ['25', '25.00'];
-        yield 'one decimal' => ['2.5', '2.50'];
-        yield 'long decimals' => ['1.23450000', '1.2345'];
-        yield 'leading zeros' => ['0005.1', '5.10'];
-        yield 'zero' => ['0', '0.00'];
-        yield 'negative' => ['-5', null];
-        yield 'exponent' => ['1e3', null];
-        yield 'markup' => ['<b>5</b>', null];
-        yield 'null' => [null, null];
+        $eur = CodedMinimum::of(4.6, 'EUR');
+        self::assertNotNull($eur);
+
+        self::assertSame('The minimum payment for LTC is 4.60 EUR, which is more than this invoice total. Choose another currency.', Text::belowMinimum($eur, 'LTC', true));
+        self::assertSame('The minimum payment for USDT on TRON (TRC-20) is 4.60 EUR, which is more than this invoice total. Please choose another payment method.', Text::belowMinimum($eur, 'USDT_TRC20', false));
+        self::assertSame('This invoice total is below the minimum payment for this payment method (4.60 EUR). Please choose another payment method.', Text::belowMinimum($eur));
+        self::assertSame('This invoice total is below the minimum payment for LTC. Choose another currency.', Text::belowMinimum(null, 'LTC', true));
+        self::assertSame('This invoice total may be below the minimum payment for the selected currency (minimum 4.60 EUR). Choose another currency.', Text::belowMinimum($eur, 'LTC', true, false));
+        self::assertSame('This invoice total is below the minimum payment of every currency offered (the lowest is 4.60 EUR). Please choose another payment method.', Text::allBelowMinimum($eur));
     }
 
-    #[\PHPUnit\Framework\Attributes\DataProvider('amounts')]
-    public function testMinimumIsFormattedOrLeftOut(?string $input, ?string $expected): void
+    public function testUnsupportedCurrencyNamesTheInvoiceCurrencyOnlyWhenItIsAPlainCode(): void
     {
-        self::assertSame($expected, Text::formatUsd($input));
-    }
-
-    public function testBelowMinimumWithoutAReadableMinimumStillSaysBelowMinimum(): void
-    {
-        self::assertSame(CustomerMessages::BELOW_MINIMUM, Text::belowMinimum('abc'));
+        self::assertSame('Crypto payment is not available for invoices in USD. Please choose another payment method.', Text::unsupportedCurrency('USD'));
+        self::assertSame('This payment method does not support the currency of this invoice. Please choose another payment method.', Text::unsupportedCurrency('<b>'));
+        self::assertSame('This payment method does not support the currency of this invoice. Please choose another payment method.', Text::unsupportedCurrency(null));
     }
 
     public function testEveryCheckoutTextExistsAndIsPlainAscii(): void
@@ -96,12 +98,13 @@ final class TextAndRendererTest extends TestCase
     public function testRefusalShowsTheMessageAndDisablesTheRefusedCoin(): void
     {
         $renderer = new CheckoutRenderer('https://b.example/a/', 'https://b.example/p', '3.00', 'USD', true);
-        $message = Text::belowMinimum('25');
+        $message = Text::belowMinimum(CodedMinimum::of('25', 'USD'), 'USDT_TRC20', true);
 
-        $html = $renderer->render(new CheckoutView(CheckoutView::REFUSED, ['USDT_TRC20', 'LTC'], 'USDT_TRC20', $message, 'warning'));
+        $html = $renderer->render(new CheckoutView(CheckoutView::REFUSED, ['USDT_TRC20', 'LTC'], 'USDT_TRC20', $message, 'warning', null, false, PaymentCreationFailed::BELOW_MINIMUM, null, null, [], null, ['USDT_TRC20']));
 
         self::assertStringContainsString('liddie-message" role="alert">' . htmlspecialchars($message, ENT_QUOTES | ENT_HTML5), $html);
         self::assertMatchesRegularExpression('/value="USDT_TRC20" disabled/', $html);
+        self::assertMatchesRegularExpression('/value="LTC" checked/', $html, 'A coin that can be paid is preselected');
         self::assertStringNotContainsString('<script>', $html, 'A refusal never redirects');
     }
 
@@ -109,7 +112,7 @@ final class TextAndRendererTest extends TestCase
     {
         $renderer = new CheckoutRenderer('https://b.example/a/', 'https://b.example/p', '3.00', 'USD', true);
 
-        $html = $renderer->render(new CheckoutView(CheckoutView::REFUSED, ['LTC'], 'LTC', Text::belowMinimum('25'), 'warning', null, false, PaymentCreationFailed::BELOW_MINIMUM));
+        $html = $renderer->render(new CheckoutView(CheckoutView::REFUSED, ['LTC'], 'LTC', Text::belowMinimum(CodedMinimum::of('25', 'USD')), 'warning', null, false, PaymentCreationFailed::BELOW_MINIMUM));
         $odd = $renderer->render(new CheckoutView(CheckoutView::REFUSED, ['LTC'], 'LTC', 'x', 'warning', null, false, '"><script>'));
 
         self::assertStringContainsString('data-liddie-status="refused" data-liddie-reason="below_minimum"', $html);
@@ -126,8 +129,8 @@ final class TextAndRendererTest extends TestCase
         self::assertStringContainsString('data-liddie-status="confirm_switch"', $html);
         self::assertStringContainsString('href="https://b.example/invoice/banklink/abc/3?currency=LTC"', $html);
         self::assertStringContainsString('href="https://b.example/invoice/banklink/abc/3?currency=DOGE&amp;confirm_switch=' . $token . '"', $html);
-        self::assertStringContainsString('Continue the payment in LTC (Litecoin)', $html);
-        self::assertStringContainsString('Cancel it and pay in DOGE (Dogecoin)', $html);
+        self::assertStringContainsString('Continue the payment in LTC', $html);
+        self::assertStringContainsString('Cancel it and pay in DOGE', $html);
         self::assertStringNotContainsString('<script>', $html, 'Nothing happens without a click');
         self::assertMatchesRegularExpression('/^[\x09\x0A\x0D\x20-\x7E]+$/D', $html);
     }
@@ -159,6 +162,60 @@ final class TextAndRendererTest extends TestCase
             self::assertStringNotContainsString('href="' . $bad, $html, $bad);
             self::assertStringNotContainsString('<script>', $html, $bad);
         }
+    }
+
+    public function testPickerShowsTheMinimumOnEachTileAndDisablesOnlyTheBlockedCoins(): void
+    {
+        $renderer = new CheckoutRenderer('https://b.example/a/', 'https://b.example/p', '10.00', 'EUR', true);
+        $minimums = [
+            'BTC' => new MinimumStatus(MinimumCheck::BELOW, CodedMinimum::of('23', 'EUR')),
+            'ETH' => new MinimumStatus(MinimumCheck::UNCERTAIN, CodedMinimum::of('10', 'USD')),
+            'LTC' => new MinimumStatus(MinimumCheck::MET, CodedMinimum::of('5', 'USD')),
+        ];
+
+        $html = $renderer->render(new CheckoutView(CheckoutView::CHOOSE, ['BTC', 'ETH', 'LTC'], null, null, null, null, false, null, null, null, $minimums, null, ['BTC']));
+
+        self::assertMatchesRegularExpression('/value="BTC" disabled aria-describedby="liddie-coin-btc-min"/', $html);
+        self::assertStringContainsString('>Minimum 23.00 EUR<', $html);
+        self::assertStringContainsString('>Minimum 10.00 USD<', $html, 'An uncertain minimum is shown');
+        self::assertStringNotContainsString('Minimum 5.00 USD', $html, 'A met minimum is not shown');
+        self::assertMatchesRegularExpression('/value="ETH" checked/', $html, 'The first coin that can be paid is preselected');
+        self::assertDoesNotMatchRegularExpression('/value="(ETH|LTC)"[^>]*disabled/', $html);
+    }
+
+    public function testATileNamesTheNetworkOnlyWhenItAddsInformation(): void
+    {
+        $renderer = new CheckoutRenderer('https://b.example/a/', 'https://b.example/p', '49.90', 'EUR', true);
+
+        $html = $renderer->render(new CheckoutView(CheckoutView::CHOOSE, ['LTC', 'USDT_POLYGON']));
+
+        self::assertStringNotContainsString('<span class="liddie-coin-network">Litecoin</span>', $html);
+        self::assertStringContainsString('<span class="liddie-coin-network">Polygon</span>', $html);
+        self::assertSame('Litecoin (LTC)', CoinCatalogue::description('LTC'));
+        self::assertSame('Tether USD (USDT) on TRON (TRC-20)', CoinCatalogue::description('USDT_TRC20'));
+        self::assertSame('USDT on Polygon', CoinCatalogue::label('USDT_POLYGON'));
+    }
+
+    public function testANoticeIsShownAndStopsTheAutomaticRedirect(): void
+    {
+        $renderer = new CheckoutRenderer('https://b.example/a/', 'https://b.example/p', '49.90', 'EUR', true);
+
+        $html = $renderer->render(new CheckoutView(CheckoutView::REDIRECT, ['LTC'], 'LTC', null, null, 'https://sandbox.liddie.io/i/abc', false, null, null, null, [], Text::previousPaymentClosed()));
+
+        self::assertStringContainsString('Do not send funds to the address of the previous payment.', $html);
+        self::assertStringNotContainsString('<script>', $html);
+        self::assertStringContainsString('Litecoin (LTC)', $html);
+    }
+
+    public function testAPaidStatusShowsNoPickerAndNoPaymentLink(): void
+    {
+        $renderer = new CheckoutRenderer('https://b.example/a/', 'https://b.example/p', '49.90', 'EUR', true);
+
+        $html = $renderer->render(new CheckoutView(CheckoutView::STATUS, [], null, Text::forStatus(CustomerStatus::Paid), 'success'));
+
+        self::assertStringContainsString('alert alert-success', $html);
+        self::assertStringNotContainsString('name="currency"', $html);
+        self::assertStringNotContainsString('liddie-continue', $html);
     }
 
     public function testCoinCatalogueCoversEveryTickerWithAnIcon(): void

@@ -4,53 +4,119 @@ declare(strict_types=1);
 
 namespace LiddieFOSSBilling\I18n;
 
+use LiddieFOSSBilling\Checkout\CodedMinimum;
 use LiddieFOSSBilling\Checkout\CoinCatalogue;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Domain\CustomerStatus;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Service\PaymentCreationFailed;
 
 /**
  * Every string the adapter shows, as literal msgids passed to FOSSBilling's __trans(), so
- * the platform's translation catalogue (and its extractor) see them. The payer-facing
- * texts are the canonical strings of the shared core (I18n\CustomerMessages); a unit test
- * asserts they are identical. Plain ASCII, Liddie glossary words, no glyphs.
+ * the platform's translation catalogue (and its extractor) see them.
+ *
+ * The payer-facing texts follow the shared core's messages (I18n\CustomerMessages) in
+ * meaning, worded for a billing platform: the payer pays an INVOICE and cannot add items to
+ * it, so "order", "store" and "add items to your order" are never used. Plain ASCII, Liddie
+ * glossary words ("payment method", "currency", "minimum"), no glyphs.
  */
 final class Text
 {
     /**
-     * @param string|null $invoiceCurrency The invoice currency. The minimum Liddie publishes is in
-     *     USD, so it is quoted only on USD invoices; other invoices get the message without a figure.
+     * @param string|null $invoiceCurrency The invoice currency (named in the unsupported-currency text).
+     * @param CodedMinimum|null $minimum For BELOW_MINIMUM: the figure to quote, already chosen by the caller.
+     * @param string|null $coin For BELOW_MINIMUM: the coin the payer picked.
+     * @param bool $alternatives Whether the payer can pick another coin on the same page.
      */
-    public static function forCreationFailure(PaymentCreationFailed $failure, ?string $invoiceCurrency = null): string
+    public static function forCreationFailure(PaymentCreationFailed $failure, ?string $invoiceCurrency = null, ?CodedMinimum $minimum = null, ?string $coin = null, bool $alternatives = false): string
     {
         return match ($failure->reason) {
             PaymentCreationFailed::NOT_CONFIGURED, PaymentCreationFailed::CONFIGURATION => self::t('This payment method is not available right now. Please choose another payment method.'),
-            PaymentCreationFailed::ORDER_NOT_FOUND, PaymentCreationFailed::ORDER_NOT_PAYABLE => self::t('This order cannot be paid. Please contact the store.'),
-            PaymentCreationFailed::UNSUPPORTED_CURRENCY => self::t('This payment method does not support the currency of this order.'),
-            PaymentCreationFailed::INVALID_AMOUNT => self::t('This order total cannot be paid with this payment method.'),
-            PaymentCreationFailed::BELOW_MINIMUM => self::belowMinimum($invoiceCurrency === null || strtoupper($invoiceCurrency) === 'USD' ? $failure->minimumUsd : null, $failure->minimumCertain),
-            PaymentCreationFailed::ORDER_CHANGED => self::t('Your order changed after the payment started. Please contact the store.'),
+            PaymentCreationFailed::ORDER_NOT_FOUND => self::t('This invoice cannot be found. Please contact support.'),
+            PaymentCreationFailed::ORDER_NOT_PAYABLE => self::t('This invoice can no longer be paid. Please contact support.'),
+            PaymentCreationFailed::UNSUPPORTED_CURRENCY => self::unsupportedCurrency($invoiceCurrency),
+            PaymentCreationFailed::INVALID_AMOUNT => self::t('This invoice total cannot be paid with this payment method. Please choose another payment method.'),
+            PaymentCreationFailed::BELOW_MINIMUM => self::belowMinimum($minimum, $coin, $alternatives, $failure->minimumCertain),
+            PaymentCreationFailed::ORDER_CHANGED => self::t('This invoice changed after the payment started. Please contact support.'),
             PaymentCreationFailed::TEMPORARY => self::t('The payment could not be started right now. Please try again in a few minutes.'),
             default => self::t('The payment could not be started. Please try again or choose another payment method.'),
         };
     }
 
     /**
-     * @param bool $certain False when the core could only infer the minimum from a code-less
-     *     refusal (PaymentCreationFailed::$minimumCertain): the payer is told it "may be" below.
+     * The invoice total is below the minimum payment.
+     *
+     * @param CodedMinimum|null $minimum The figure to quote (exact in the invoice currency when Liddie stated it).
+     * @param string|null $coin The coin picked; null when the payer chooses on the Liddie checkout page.
+     * @param bool $alternatives Whether other coins can be picked on the same page.
+     * @param bool $certain False when the core could only infer the minimum from a code-less refusal.
      */
-    public static function belowMinimum(?string $minimumUsd, bool $certain = true): string
+    public static function belowMinimum(?CodedMinimum $minimum, ?string $coin = null, bool $alternatives = false, bool $certain = true): string
     {
-        $formatted = self::formatUsd($minimumUsd);
-        if ($formatted === null) {
-            return $certain
-                ? self::t('This amount is below the minimum for the selected payment method. Choose another payment method or add items to your order.')
-                : self::t('This amount may be below the minimum for the selected payment method. Choose another payment method or add items to your order.');
+        $next = $alternatives ? self::t('Choose another currency.') : self::t('Please choose another payment method.');
+        $replace = [
+            ':coin' => $coin === null ? '' : CoinCatalogue::label($coin),
+            ':amount' => $minimum?->display() ?? '',
+            ':currency' => $minimum->currency ?? '',
+        ];
+        if (!$certain) {
+            $text = $minimum === null
+                ? self::t('This invoice total may be below the minimum payment for the selected currency.')
+                : self::t('This invoice total may be below the minimum payment for the selected currency (minimum :amount :currency).');
+
+            return strtr($text, $replace) . ' ' . $next;
+        }
+        $text = match (true) {
+            $minimum !== null && $coin !== null => self::t('The minimum payment for :coin is :amount :currency, which is more than this invoice total.'),
+            $minimum !== null => self::t('This invoice total is below the minimum payment for this payment method (:amount :currency).'),
+            $coin !== null => self::t('This invoice total is below the minimum payment for :coin.'),
+            default => self::t('This invoice total is below the minimum payment for this payment method.'),
+        };
+
+        return strtr($text, $replace) . ' ' . $next;
+    }
+
+    /** Every coin offered is certainly below its minimum: nothing on this page can be paid. */
+    public static function allBelowMinimum(?CodedMinimum $lowest): string
+    {
+        return $lowest === null
+            ? self::t('This invoice total is below the minimum payment of every currency offered. Please choose another payment method.')
+            : strtr(self::t('This invoice total is below the minimum payment of every currency offered (the lowest is :amount :currency). Please choose another payment method.'), [':amount' => $lowest->display(), ':currency' => $lowest->currency]);
+    }
+
+    /** The invoice currency cannot be paid with Liddie (not USD or EUR, or not the account's display currency). */
+    public static function unsupportedCurrency(?string $invoiceCurrency): string
+    {
+        if ($invoiceCurrency === null || preg_match('/^[A-Z]{3}$/D', $invoiceCurrency) !== 1) {
+            return self::t('This payment method does not support the currency of this invoice. Please choose another payment method.');
         }
 
-        // The core's msgid carries %s; FOSSBilling translations use named placeholders, so it is substituted here.
-        return str_replace('%s', $formatted, $certain
-            ? self::t('This amount is below the minimum for the selected payment method (%s USD). Choose another payment method or add items to your order.')
-            : self::t('This amount may be below the minimum for the selected payment method (%s USD). Choose another payment method or add items to your order.'));
+        return strtr(self::t('Crypto payment is not available for invoices in :currency. Please choose another payment method.'), [':currency' => $invoiceCurrency]);
+    }
+
+    /** The short minimum shown on a coin tile. */
+    public static function tileMinimum(CodedMinimum $minimum): string
+    {
+        return strtr(self::t('Minimum :amount :currency'), [':amount' => $minimum->display(), ':currency' => $minimum->currency]);
+    }
+
+    /**
+     * An open payment already received part of the amount.
+     *
+     * @param string $received Plain decimal received so far.
+     * @param string|null $due Plain decimal still due, when it is known.
+     */
+    public static function partiallyPaid(string $received, ?string $due, string $coin): string
+    {
+        $symbol = CoinCatalogue::symbol($coin);
+
+        return $due === null
+            ? strtr(self::t('Part of your payment was received (:received :coin). Send the rest on the Liddie checkout page before the payment expires.'), [':received' => $received, ':coin' => $symbol])
+            : strtr(self::t('Part of your payment was received: :received :coin. Send the remaining :due :coin on the Liddie checkout page before the payment expires.'), [':received' => $received, ':due' => $due, ':coin' => $symbol]);
+    }
+
+    /** The previous payment of the invoice was closed and a new one was started. */
+    public static function previousPaymentClosed(): string
+    {
+        return self::t('Your previous payment for this invoice is no longer open (it expired or was cancelled), so a new payment was started. Do not send funds to the address of the previous payment.');
     }
 
     /** The confirm step shown before an open, unfunded payment in another coin is cancelled. */
@@ -72,13 +138,13 @@ final class Text
     public static function forStatus(CustomerStatus $status): string
     {
         return match ($status) {
-            CustomerStatus::Paid => self::t('Thank you. Your payment was received and your order is confirmed.'),
-            CustomerStatus::Processing => self::t('Your payment is being confirmed on the network. This page will update when it is complete.'),
-            CustomerStatus::Underpaid => self::t('Your payment was received but it is less than the order total. The store will contact you.'),
-            CustomerStatus::UnderReview => self::t('Your payment was received and is being reviewed by the store.'),
-            CustomerStatus::Expired => self::t('The payment expired before it was completed. You can pay the order again.'),
-            CustomerStatus::Cancelled => self::t('The payment was cancelled. You can pay the order again.'),
-            CustomerStatus::Unknown => self::t('We could not find a payment for this order.'),
+            CustomerStatus::Paid => self::t('Thank you. Your payment was received and this invoice is paid.'),
+            CustomerStatus::Processing => self::t('Your payment is being confirmed on the network. The invoice is marked as paid when it is complete.'),
+            CustomerStatus::Underpaid => self::t('Your payment was received but it is less than the invoice total. We will contact you.'),
+            CustomerStatus::UnderReview => self::t('Your payment was received and is being reviewed. We will contact you if anything is needed.'),
+            CustomerStatus::Expired => self::t('The payment expired before it was completed. You can pay the invoice again.'),
+            CustomerStatus::Cancelled => self::t('The payment was cancelled. You can pay the invoice again.'),
+            CustomerStatus::Unknown => self::t('We could not find a payment for this invoice.'),
         };
     }
 
@@ -99,21 +165,6 @@ final class Text
             'invoice_total' => self::t('Invoice total'),
             default => throw new \InvalidArgumentException('Unknown checkout text'),
         };
-    }
-
-    /** Formats a USD amount for display; null when it is not a usable positive decimal. */
-    public static function formatUsd(?string $amount): ?string
-    {
-        if ($amount === null || preg_match('/^\d{1,12}(\.\d{1,8})?$/D', $amount) !== 1) {
-            return null;
-        }
-        [$whole, $fraction] = array_pad(explode('.', $amount, 2), 2, '');
-        $fraction = rtrim($fraction, '0');
-        if (\strlen($fraction) < 2) {
-            $fraction = str_pad($fraction, 2, '0');
-        }
-
-        return ltrim($whole, '0') === '' ? '0.' . $fraction : ltrim($whole, '0') . '.' . $fraction;
     }
 
     public static function t(string $msgid): string

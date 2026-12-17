@@ -43,29 +43,51 @@ final class CoinCatalogue
     }
 
     /**
-     * Ticker => "Name (network)" for the admin multiselect.
+     * Ticker => description for the admin multiselect and summaries ("Tether USD (USDT) on Polygon").
      *
      * @return array<string, string>
      */
     public static function options(): array
     {
         $options = [];
-        foreach (self::COINS as $ticker => $coin) {
-            $options[$ticker] = $coin['name'] === $coin['network'] ? $coin['name'] : $coin['name'] . ' (' . $coin['network'] . ')';
+        foreach (array_keys(self::COINS) as $ticker) {
+            $options[$ticker] = self::description($ticker);
         }
 
         return $options;
     }
 
-    /** Short symbol shown on the coin tile ("USDT", "ETH"). */
-    /** "USDT (Tron)": the symbol with its network, for sentences; the bare ticker when unknown. */
+    /**
+     * The coin for sentences: its symbol, plus the network when the network is not the coin's
+     * own chain ("LTC", "ETH on Base", "USDT on TRON (TRC-20)"). The bare ticker when unknown.
+     */
     public static function label(string $ticker): string
     {
         $coin = self::COINS[$ticker] ?? null;
 
-        return $coin === null ? $ticker : self::symbol($ticker) . ' (' . $coin['network'] . ')';
+        return $coin === null ? $ticker : self::symbol($ticker) . (self::showsNetwork($ticker) ? ' on ' . $coin['network'] : '');
     }
 
+    /**
+     * The coin's full name with its symbol, plus the network when it adds information
+     * ("Litecoin (LTC)", "Tether USD (USDT) on Polygon"). The bare ticker when unknown.
+     */
+    public static function description(string $ticker): string
+    {
+        $coin = self::COINS[$ticker] ?? null;
+
+        return $coin === null ? $ticker : $coin['name'] . ' (' . self::symbol($ticker) . ')' . (self::showsNetwork($ticker) ? ' on ' . $coin['network'] : '');
+    }
+
+    /** Whether the network differs from the coin's own chain, so it is worth naming. */
+    public static function showsNetwork(string $ticker): bool
+    {
+        $coin = self::COINS[$ticker] ?? null;
+
+        return $coin !== null && $coin['network'] !== $coin['name'];
+    }
+
+    /** Short symbol shown on the coin tile ("USDT", "ETH"). */
     public static function symbol(string $ticker): string
     {
         return explode('_', $ticker)[0];

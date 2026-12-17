@@ -159,8 +159,24 @@ final class InvoiceOrderStore implements OrderStore
     public function addNote(string $orderId, string $note): void
     {
         $invoiceId = $this->requireInvoiceId($orderId);
+        if (preg_match(self::CORE_ORPHAN_NOTE, $note, $m) === 1) {
+            // The core's note for a payment that settled on a closed order speaks of shipping
+            // an order. On FOSSBilling the adapter has already written its own note for the same
+            // payment (flagNotPayable): add the received amount to it instead of a second note.
+            $merged = $this->db->execute(
+                'UPDATE liddie_note SET note = REPLACE(note, ?, ?) WHERE invoice_id = ? AND note LIKE ?',
+                ['Liddie payment ' . $m[1] . ' settled,', 'Liddie payment ' . $m[1] . ' settled in full (' . $m[2] . '),', $invoiceId, 'Liddie payment ' . $m[1] . ' settled, but%'],
+            );
+            if ($merged > 0) {
+                return;
+            }
+            $note = self::notPayableNote($m[1], 'the FOSSBilling invoice is no longer unpaid', $m[2]);
+        }
         $this->db->execute('INSERT INTO liddie_note (invoice_id, note, created_at) VALUES (?, ?, ?)', [$invoiceId, $note, $this->now()]);
     }
+
+    /** The shared core's wording for a settlement on an order that is no longer awaiting payment. */
+    private const CORE_ORPHAN_NOTE = '/^Liddie payment ([0-9a-fA-F]{24}) settled in full \(([0-9.]{1,40} ?[A-Z0-9_]{0,20})\), but the order is no longer awaiting payment, so it was not marked as paid\. Review it: ship the order or refund the payer\.$/D';
 
     public function findAwaitingPayment(\DateTimeImmutable $createdAfter, int $limit): array
     {
@@ -330,11 +346,12 @@ final class InvoiceOrderStore implements OrderStore
         }
     }
 
-    private static function notPayableNote(string $paymentId, string $reason): string
+    private static function notPayableNote(string $paymentId, string $reason, ?string $received = null): string
     {
         return sprintf(
-            'Liddie payment %s settled, but it was not credited to the client because %s. Review it: refund the payer, or apply the payment by hand.',
+            'Liddie payment %s settled%s, but it was not credited to the client because %s. Review it: refund the payer, or apply the payment by hand.',
             $paymentId,
+            $received === null ? '' : ' in full (' . $received . ')',
             $reason,
         );
     }

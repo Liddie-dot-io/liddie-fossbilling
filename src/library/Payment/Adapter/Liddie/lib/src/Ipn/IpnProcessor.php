@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace LiddieFOSSBilling\Ipn;
 
 use LiddieFOSSBilling\LiddieGateway;
+use LiddieFOSSBilling\Store\InvoiceOrderStore;
+use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Domain\Outcome;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Service\WebhookResponse;
 
 /**
@@ -68,26 +70,53 @@ final class IpnProcessor
         }
 
         // The signature is valid: the body may be read for the transaction record only.
-        [$event, $paymentId, $parentId] = self::describe($rawBody);
+        [, $paymentId, $parentId] = self::describe($rawBody);
         $invoiceId = null;
         foreach ([$paymentId, $parentId] as $id) {
             if ($invoiceId === null && $id !== null) {
                 $invoiceId = $orders->invoiceOfPayment($id);
             }
         }
-        $label = $event !== null ? 'Liddie webhook ' . $event : 'Liddie webhook';
-
         if ($response->httpStatus >= 500) {
-            return IpnResult::failed(IpnResult::KIND_WEBHOOK, 503, $label . ': could not be completed now; Liddie will deliver it again.', $invoiceId, $paymentId);
+            return IpnResult::failed(IpnResult::KIND_WEBHOOK, 503, 'Liddie webhook: could not be completed now; Liddie will deliver it again.', $invoiceId, $paymentId);
         }
         $detail = match (true) {
-            $response->result === WebhookResponse::IGNORED => 'acknowledged, not for an invoice of this store or nothing to do',
-            $response->result === WebhookResponse::DUPLICATE => 'acknowledged, an exact replay of a delivery already handled (nothing was read back or changed)',
-            $response->outcome !== null => 'payment read back from Liddie, decision: ' . $response->outcome->value,
-            default => 'acknowledged',
+            $response->result === WebhookResponse::IGNORED => 'acknowledged. It is not for an invoice of this store, or there was nothing to do.',
+            $response->result === WebhookResponse::DUPLICATE => 'acknowledged. It repeats a notification already handled, so nothing was read again or changed.',
+            $response->outcome !== null => $this->outcomeNote($response->outcome, $invoiceId),
+            default => 'acknowledged.',
         };
 
-        return IpnResult::handled(IpnResult::KIND_WEBHOOK, $label . ': ' . $detail . '.', $invoiceId, $paymentId);
+        return IpnResult::handled(IpnResult::KIND_WEBHOOK, 'Liddie webhook: ' . $detail, $invoiceId, $paymentId);
+    }
+
+    /** What the read-back decided, in the merchant's words, with the invoice total and currency. */
+    private function outcomeNote(Outcome $outcome, ?int $invoiceId): string
+    {
+        $invoice = $invoiceId === null ? null : $this->gateway->billing()->invoice($invoiceId);
+        $total = $invoice === null ? '' : sprintf(' for invoice #%d (%s %s)', $invoice->id, $invoice->total, $invoice->currency);
+
+        return match ($outcome) {
+            Outcome::Fulfil => sprintf('payment confirmed by Liddie%s after reading it back with your API key. %s', $total, $this->appliedNote($invoiceId)),
+            Outcome::Underpaid => sprintf('Liddie received less than the amount due%s. The invoice stays unpaid and is flagged for review.', $total),
+            Outcome::Review => sprintf('the Liddie payment%s needs review. The invoice stays unpaid; see the Liddie page under Extensions.', $total),
+            Outcome::Expired => sprintf('the Liddie payment%s expired without being paid. The invoice stays unpaid.', $total),
+            Outcome::Cancelled => sprintf('the Liddie payment%s was cancelled. The invoice stays unpaid.', $total),
+            Outcome::Pending => sprintf('the Liddie payment%s is not complete yet. Nothing was changed.', $total),
+        };
+    }
+
+    /** Whether the confirmed payment was applied to the invoice, as the adapter recorded it. */
+    private function appliedNote(?int $invoiceId): string
+    {
+        $row = $invoiceId === null ? null : $this->gateway->orders()->row($invoiceId);
+
+        return match (true) {
+            $row === null => 'It is not attached to an invoice of this store.',
+            ($row['state'] ?? null) === InvoiceOrderStore::STATE_PAID && ($row['fulfilment'] ?? null) === InvoiceOrderStore::FULFILMENT_DONE => 'The invoice is marked as paid.',
+            ($row['state'] ?? null) === InvoiceOrderStore::STATE_PAID => 'The invoice is being marked as paid; the scheduled check finishes it if this request could not.',
+            default => 'It was not credited to the client: see the Liddie page under Extensions.',
+        };
     }
 
     /** @param array<array-key, mixed> $query */

@@ -36,7 +36,7 @@ final class CheckoutRenderer
         $html .= '<div class="liddie-head">'
             . '<img class="liddie-logo liddie-logo-light" src="' . self::e($this->assetBaseUrl . 'liddie.svg') . '" alt="Liddie" height="22">'
             . '<img class="liddie-logo liddie-logo-dark" src="' . self::e($this->assetBaseUrl . 'liddie-dark.svg') . '" alt="Liddie" height="22">'
-            . '<span class="liddie-head-title">' . self::e(Text::checkout('title')) . '</span>'
+            . '<h2 class="liddie-head-title">' . self::e(Text::checkout('title')) . '</h2>'
             . '</div>';
         $html .= '<div class="liddie-total"><span>' . self::e(Text::checkout('invoice_total')) . '</span><strong>'
             . self::e($this->invoiceTotal . ' ' . $this->invoiceCurrency) . '</strong></div>';
@@ -64,25 +64,39 @@ final class CheckoutRenderer
         $html = '<form method="get" action="' . self::e($this->pickerAction) . '" class="liddie-picker">'
             . '<p class="liddie-intro">' . self::e($intro) . '</p>'
             . '<fieldset><legend class="liddie-sr">' . self::e(Text::checkout('choose')) . '</legend><div class="liddie-coins">';
-        foreach ($view->coins as $index => $ticker) {
+        $first = null;
+        foreach ($view->coins as $ticker) {
+            if ($first === null && isset(CoinCatalogue::COINS[$ticker]) && !$view->isBlocked($ticker)) {
+                $first = $ticker;
+            }
+        }
+        foreach ($view->coins as $ticker) {
             $coin = CoinCatalogue::COINS[$ticker] ?? null;
             if ($coin === null) {
                 continue;
             }
             $id = 'liddie-coin-' . strtolower($ticker);
-            $checked = $view->selected === null ? $index === 0 && $view->kind === CheckoutView::CHOOSE : $view->selected === $ticker;
-            $disabled = $view->kind === CheckoutView::REFUSED && $view->selected === $ticker;
+            $disabled = $view->isBlocked($ticker);
+            // The coin picked (unless it was just refused), else the first coin that can be paid.
+            $target = $view->selected !== null && !$view->isBlocked($view->selected) ? $view->selected : $first;
+            $checked = !$disabled && $ticker === $target;
+            $minimum = $view->minimums[$ticker] ?? null;
+            $minimumText = $minimum !== null && $minimum->shows() && $minimum->minimum !== null ? Text::tileMinimum($minimum->minimum) : null;
             $html .= '<input class="liddie-coin-input" type="radio" name="currency" id="' . self::e($id) . '" value="' . self::e($ticker) . '"'
-                . ($checked && !$disabled ? ' checked' : '') . ($disabled ? ' disabled' : '') . '>'
+                . ($checked ? ' checked' : '') . ($disabled ? ' disabled' : '')
+                . ($minimumText !== null ? ' aria-describedby="' . self::e($id . '-min') . '"' : '') . '>'
                 . '<label class="liddie-coin" for="' . self::e($id) . '">'
                 . '<img src="' . self::e($this->assetBaseUrl . 'coins/' . $coin['icon'] . '.svg') . '" alt="" width="28" height="28">'
-                . '<span class="liddie-coin-text"><span class="liddie-coin-name">' . self::e(CoinCatalogue::symbol($ticker)) . ' <span class="liddie-coin-full">' . self::e($coin['name']) . '</span></span>'
-                . '<span class="liddie-coin-network">' . self::e($coin['network']) . '</span></span>'
+                . '<span class="liddie-coin-text"><span class="liddie-coin-name">' . self::e(CoinCatalogue::symbol($ticker)) . '</span>'
+                . '<span class="liddie-coin-full">' . self::e($coin['name']) . '</span>'
+                . (CoinCatalogue::showsNetwork($ticker) ? '<span class="liddie-coin-network">' . self::e($coin['network']) . '</span>' : '')
+                . ($minimumText !== null ? '<span class="liddie-coin-min' . ($disabled ? ' liddie-coin-min-below' : '') . '" id="' . self::e($id . '-min') . '">' . self::e($minimumText) . '</span>' : '')
+                . '</span>'
                 . '</label>';
         }
         $html .= '</div></fieldset>'
             . '<p class="liddie-hint">' . self::e(Text::checkout('network_fee')) . '</p>'
-            . '<button type="submit" class="btn btn-primary liddie-continue">' . self::e(Text::checkout('continue')) . '</button>'
+            . '<div class="liddie-actions"><button type="submit" class="btn btn-primary liddie-continue">' . self::e(Text::checkout('continue')) . '</button></div>'
             . '</form>';
 
         return $html;
@@ -118,18 +132,23 @@ final class CheckoutRenderer
         if (preg_match('#^https://[^\s"<>]+$#iD', $url) !== 1) {
             return '<p class="liddie-intro">' . self::e(Text::forCreationFailure(new PaymentCreationFailed(PaymentCreationFailed::TEMPORARY, 'no checkout link'))) . '</p>';
         }
-        $html = '<p class="liddie-intro">' . self::e($view->resumed ? Text::checkout('resume') : (\count($view->coins) === 0 ? Text::checkout('intro_hosted') : Text::checkout('redirecting'))) . '</p>';
+        $html = '';
+        if ($view->notice !== null) {
+            $html .= '<div class="alert alert-warning liddie-message liddie-notice" role="status">' . self::e($view->notice) . '</div>';
+        }
+        $html .= '<p class="liddie-intro">' . self::e($view->resumed ? Text::checkout('resume') : (\count($view->coins) === 0 ? Text::checkout('intro_hosted') : Text::checkout('redirecting'))) . '</p>';
         if ($view->selected !== null && isset(CoinCatalogue::COINS[$view->selected])) {
             $coin = CoinCatalogue::COINS[$view->selected];
             $html .= '<div class="liddie-selected"><img src="' . self::e($this->assetBaseUrl . 'coins/' . $coin['icon'] . '.svg') . '" alt="" width="24" height="24">'
-                . '<span>' . self::e(CoinCatalogue::symbol($view->selected) . ' ' . $coin['name'] . ' (' . $coin['network'] . ')') . '</span></div>';
+                . '<span>' . self::e(CoinCatalogue::description($view->selected)) . '</span></div>';
         }
         $html .= '<p class="liddie-hint">' . self::e(Text::checkout('network_fee')) . '</p>'
-            . '<a class="btn btn-primary liddie-continue" rel="noopener noreferrer" href="' . self::e($url) . '">' . self::e(Text::checkout('continue')) . '</a>';
+            . '<div class="liddie-actions"><a class="btn btn-primary liddie-continue" rel="noopener noreferrer" href="' . self::e($url) . '">' . self::e(Text::checkout('continue')) . '</a>';
         if ($view->coins !== [] && \count($view->coins) > 1 && !$view->resumed) {
-            $html .= ' <a class="btn btn-link liddie-change" href="' . self::e($this->pickerAction) . '">' . self::e(Text::checkout('other_currency')) . '</a>';
+            $html .= '<a class="btn btn-link liddie-change" href="' . self::e($this->pickerAction) . '">' . self::e(Text::checkout('other_currency')) . '</a>';
         }
-        if ($this->autoRedirect && !$view->resumed) {
+        $html .= '</div>';
+        if ($this->autoRedirect && !$view->resumed && $view->notice === null) {
             $json = json_encode($url, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
             $html .= '<script>window.setTimeout(function () { window.location.assign(' . $json . '); }, 600);</script>';
         }
@@ -140,9 +159,9 @@ final class CheckoutRenderer
     private static function style(): string
     {
         return '<style>'
-            . '.liddie-checkout{max-width:560px}'
+            . '.liddie-checkout{max-width:880px}'
             . '.liddie-head{display:flex;align-items:center;gap:.75rem;margin-bottom:1rem}'
-            . '.liddie-head-title{color:var(--bs-secondary-color,#6c757d);font-size:.95rem;border-left:1px solid var(--bs-border-color,#dee2e6);padding-left:.75rem}'
+            . '.liddie-head-title{font-size:1.25rem;font-weight:600;margin:0;border-left:1px solid var(--bs-border-color,#dee2e6);padding-left:.75rem}'
             . '.liddie-logo-dark{display:none}'
             . '[data-bs-theme=dark] .liddie-logo-light{display:none}[data-bs-theme=dark] .liddie-logo-dark{display:inline}'
             . '.liddie-total{display:flex;justify-content:space-between;align-items:baseline;padding:.75rem 1rem;border:1px solid var(--bs-border-color,#dee2e6);border-radius:var(--bs-border-radius,.375rem);margin-bottom:1rem}'
@@ -152,17 +171,21 @@ final class CheckoutRenderer
             . '.liddie-message.alert-danger{color:var(--bs-danger-text-emphasis,#58151c);background-color:var(--bs-danger-bg-subtle,#f8d7da);border-color:var(--bs-danger-border-subtle,#f1aeb5)}'
             . '.liddie-picker fieldset{border:0;padding:0;margin:0;min-width:0}'
             . '.liddie-sr{position:absolute!important;width:1px!important;height:1px!important;padding:0!important;margin:-1px!important;overflow:hidden!important;clip:rect(0,0,0,0)!important;white-space:nowrap!important;border:0!important}'
-            . '.liddie-coins{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:.5rem;margin-bottom:.75rem}'
+            . '.liddie-coins{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:.5rem;margin-bottom:.75rem}'
             . '.liddie-coin-input{position:absolute;opacity:0;pointer-events:none}'
             . '.liddie-coin{display:flex;align-items:center;gap:.6rem;padding:.6rem .75rem;border:1px solid var(--bs-border-color,#dee2e6);border-radius:var(--bs-border-radius,.375rem);cursor:pointer;background:var(--bs-body-bg,#fff);transition:border-color .15s,box-shadow .15s}'
             . '.liddie-coin:hover{border-color:var(--bs-primary,#0d6efd)}'
             . '.liddie-coin-input:checked+.liddie-coin{border-color:var(--bs-primary,#0d6efd);box-shadow:0 0 0 .2rem rgba(var(--bs-primary-rgb,13,110,253),.2)}'
             . '.liddie-coin-input:focus-visible+.liddie-coin{outline:2px solid var(--bs-primary,#0d6efd);outline-offset:2px}'
-            . '.liddie-coin-input:disabled+.liddie-coin{opacity:.45;cursor:not-allowed}'
+            . '.liddie-coin-input:disabled+.liddie-coin{opacity:.6;cursor:not-allowed;background:var(--bs-tertiary-bg,#f8f9fa)}'
             . '.liddie-coin-text{display:flex;flex-direction:column;line-height:1.2;min-width:0}'
             . '.liddie-coin-name{font-weight:600}'
-            . '.liddie-coin-full{font-weight:400;color:var(--bs-secondary-color,#6c757d)}'
+            . '.liddie-coin-full{font-size:.85rem;color:var(--bs-secondary-color,#6c757d);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}'
             . '.liddie-coin-network{font-size:.8rem;color:var(--bs-secondary-color,#6c757d)}'
+            . '.liddie-coin-min{font-size:.8rem;color:var(--bs-secondary-color,#6c757d)}'
+            . '.liddie-coin-min-below{color:var(--bs-body-color,#212529);font-weight:600}'
+            . '.liddie-actions{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem}'
+            . '@media (max-width:575.98px){.liddie-actions .btn{width:100%}}'
             . '.liddie-switch{display:flex;flex-wrap:wrap;gap:.5rem}'
             . '.liddie-selected{display:flex;align-items:center;gap:.5rem;margin-bottom:.75rem;font-weight:600}'
             . '.liddie-hint{font-size:.85rem;color:var(--bs-secondary-color,#6c757d);margin-bottom:1rem}'

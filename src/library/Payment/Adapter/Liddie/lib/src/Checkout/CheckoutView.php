@@ -17,11 +17,15 @@ final class CheckoutView
     public const CONFIRM_SWITCH = 'confirm_switch';
 
     /**
-     * @param list<string> $coins Tickers the payer can pick (empty when Liddie's checkout lets the payer choose).
+     * @param list<string> $coins Tickers the payer can pick on this view (empty: no picker).
      * @param 'info'|'success'|'warning'|'danger'|null $tone
      * @param string|null $reason For REFUSED: the core's PaymentCreationFailed reason code (below_minimum, temporary, ...).
      * @param string|null $openCoin For CONFIRM_SWITCH: the coin of the open payment.
      * @param string|null $switchToken For CONFIRM_SWITCH: the token the confirm link carries.
+     * @param array<string, MinimumStatus> $minimums Per coin: where the invoice total stands against its minimum.
+     * @param string|null $notice For REDIRECT: something the payer must read before paying (a partial
+     *     payment, a replaced payment). The page is then never redirected automatically.
+     * @param list<string> $blocked Coins that cannot be picked (certainly below their minimum, or just refused).
      */
     public function __construct(
         public readonly string $kind,
@@ -34,6 +38,14 @@ final class CheckoutView
         public readonly ?string $reason = null,
         public readonly ?string $openCoin = null,
         public readonly ?string $switchToken = null,
+        public readonly array $minimums = [],
+        public readonly ?string $notice = null,
+        public readonly array $blocked = [],
     ) {
+    }
+
+    public function isBlocked(string $coin): bool
+    {
+        return \in_array($coin, $this->blocked, true);
     }
 }
