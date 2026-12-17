@@ -23,6 +23,10 @@ use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Service\PaymentCreationFailed;
  * - configuration: Liddie refused the key (revoked, wrong environment, missing permission).
  *   Cleared by the next payment created.
  *
+ * Also kept: the account's display currency once Liddie proved it (a payment created for an
+ * invoice in that currency, or the currency Liddie named in a 409), so the admin page quotes
+ * minimums only in the currency Liddie applies to this merchant.
+ *
  * A refusal of the payer's checkout is otherwise only a log line, and an invoice that never
  * got a payment has no liddie_invoice row: without this record the merchant sees nothing.
  */
@@ -32,6 +36,7 @@ final class StoreAlerts
     public const KIND_CONFIGURATION = 'configuration';
 
     private const PREFIX = 'alert:';
+    private const DISPLAY = 'display_currency';
     private const FIAT = '/^[A-Z]{3}$/D';
 
     public function __construct(private readonly Database $db, private readonly Clock $clock)
@@ -56,6 +61,10 @@ final class StoreAlerts
                 'displayCurrency' => self::displayCurrencyOf($api),
                 'at' => $at,
             ]);
+            $named = self::displayCurrencyOf($api);
+            if ($named !== null) {
+                $this->rememberDisplayCurrency($named);
+            }
 
             return;
         }
@@ -73,6 +82,29 @@ final class StoreAlerts
             self::PREFIX . self::KIND_CURRENCY . ':' . strtoupper($invoiceCurrency),
             self::PREFIX . self::KIND_CONFIGURATION,
         ]);
+        // Liddie only creates payments in the account's display currency.
+        $this->rememberDisplayCurrency(strtoupper($invoiceCurrency));
+    }
+
+    /**
+     * The account's display currency as Liddie last proved it (a created payment or a 409
+     * naming it); null until then. Never guessed from the store's own currencies.
+     */
+    public function displayCurrency(): ?string
+    {
+        $row = $this->db->fetchRow('SELECT value FROM liddie_meta WHERE name = ?', [self::DISPLAY]);
+
+        return self::fiat($row['value'] ?? null);
+    }
+
+    private function rememberDisplayCurrency(string $currency): void
+    {
+        if (preg_match(self::FIAT, $currency) !== 1) {
+            return;
+        }
+        if ($this->db->execute('UPDATE liddie_meta SET value = ? WHERE name = ?', [$currency, self::DISPLAY]) === 0) {
+            $this->db->execute($this->db->insertIgnore() . ' INTO liddie_meta (name, value) VALUES (?, ?)', [self::DISPLAY, $currency]);
+        }
     }
 
     /**

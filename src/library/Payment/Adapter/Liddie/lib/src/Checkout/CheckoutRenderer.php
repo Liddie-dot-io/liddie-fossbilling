@@ -52,6 +52,7 @@ final class CheckoutRenderer
             CheckoutView::REFUSED => \count($view->coins) > 1 ? $this->picker($view, Text::checkout('other_currency')) : '',
             CheckoutView::REDIRECT => $this->redirect($view),
             CheckoutView::CONFIRM_SWITCH => $this->confirmSwitch($view),
+            CheckoutView::PAY_AGAIN => '<div class="liddie-actions"><a class="btn btn-primary liddie-continue" href="' . self::e($this->pickerAction) . '">' . self::e(Text::checkout('continue')) . '</a></div>',
             default => '',
         };
 
@@ -81,14 +82,12 @@ final class CheckoutRenderer
             $target = $view->selected !== null && !$view->isBlocked($view->selected) ? $view->selected : $first;
             $checked = !$disabled && $ticker === $target;
             $minimumText = $this->tileNote($view, $ticker, $disabled);
-            $fullName = CoinCatalogue::fullName($ticker);
             $html .= '<input class="liddie-coin-input" type="radio" name="currency" id="' . self::e($id) . '" value="' . self::e($ticker) . '"'
                 . ($checked ? ' checked' : '') . ($disabled ? ' disabled' : '')
                 . ($minimumText !== null ? ' aria-describedby="' . self::e($id . '-min') . '"' : '') . '>'
                 . '<label class="liddie-coin" for="' . self::e($id) . '">'
                 . $this->coinIcon($ticker, 28)
                 . '<span class="liddie-coin-text"><span class="liddie-coin-name">' . self::e(CoinCatalogue::label($ticker)) . '</span>'
-                . ($fullName !== null ? '<span class="liddie-coin-full">' . self::e($fullName) . '</span>' : '')
                 . ($minimumText !== null ? '<span class="liddie-coin-min' . ($disabled ? ' liddie-coin-min-below' : '') . '" id="' . self::e($id . '-min') . '">' . self::e($minimumText) . '</span>' : '')
                 . '</span>'
                 . '</label>';
@@ -207,7 +206,6 @@ final class CheckoutRenderer
             . '.liddie-coin-input:disabled+.liddie-coin{opacity:.6;cursor:not-allowed;background:var(--bs-tertiary-bg,#f8f9fa)}'
             . '.liddie-coin-text{display:flex;flex-direction:column;line-height:1.2;min-width:0}'
             . '.liddie-coin-name{font-weight:600}'
-            . '.liddie-coin-full{font-size:.85rem;color:var(--bs-secondary-color,#6c757d);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}'
             . '.liddie-coin-min{font-size:.8rem;color:var(--bs-secondary-color,#6c757d)}'
             . '.liddie-coin-min-below{color:var(--bs-body-color,#212529);font-weight:600}'
             . '.liddie-actions{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem}'

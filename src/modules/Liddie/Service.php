@@ -12,6 +12,7 @@ namespace Box\Mod\Liddie;
 
 use FOSSBilling\InjectionAwareInterface;
 use LiddieFOSSBilling\Admin\Dashboard;
+use LiddieFOSSBilling\Admin\DefaultTitle;
 use LiddieFOSSBilling\Admin\InstalledVersion;
 use LiddieFOSSBilling\Admin\Maintenance;
 use LiddieFOSSBilling\Admin\StoreAlerts;
@@ -59,6 +60,7 @@ class Service implements InjectionAwareInterface
     public function install(): bool
     {
         Schema::ensure(FossFactory::database($this->requireDi()));
+        DefaultTitle::apply(FossFactory::database($this->requireDi()));
 
         return true;
     }
@@ -86,6 +88,8 @@ class Service implements InjectionAwareInterface
             $service->runPaymentCheck();
             // After an upgrade of the extension files, the Extensions list shows the new version.
             InstalledVersion::record(FossFactory::database($di));
+            // A gateway installed after the module still carries FOSSBilling's install name.
+            DefaultTitle::apply(FossFactory::database($di));
         } catch (\Throwable $e) {
             $di['logger']->err('Liddie: the scheduled payment check failed: ' . $e::class);
         }
@@ -198,6 +202,7 @@ class Service implements InjectionAwareInterface
     {
         $di = $this->requireDi();
         InstalledVersion::record(FossFactory::database($di));
+        DefaultTitle::apply(FossFactory::database($di));
         $primary = FossFactory::primaryGateway($di);
         $dashboard = new Dashboard(FossFactory::database($di));
         $configured = false;
@@ -207,7 +212,8 @@ class Service implements InjectionAwareInterface
             $config = \LiddieFOSSBilling\Config\GatewayConfig::fromArray($primary['config']);
             $configured = $config->isComplete();
             $minimums = $configured ? FossFactory::gateway($di, $primary['config'])->minimums() : null;
-            $offered = Dashboard::offeredCurrencies($config->payCurrencies, $minimums, $this->storeCurrency((int) $primary['id']));
+            $display = (new StoreAlerts(FossFactory::database($di), new \LiddieFOSSBilling\Vendor\Liddie\PluginCore\Support\SystemClock()))->displayCurrency() ?? $dashboard->latestPaymentCurrency();
+            $offered = Dashboard::offeredCurrencies($config->payCurrencies, $minimums, $display);
             $environment = $config->environment->value;
         }
         $recent = $dashboard->recent();
@@ -224,6 +230,7 @@ class Service implements InjectionAwareInterface
                 'environment' => $environment,
                 'configured' => $configured,
                 'currencies' => $offered,
+                'minimums_pending' => array_filter($offered, static fn (array $coin): bool => $coin['minimum'] === null) !== [],
                 'webhook_url' => rtrim((string) SYSTEM_URL, '/') . '/ipn.php?gateway_id=' . $primary['id'],
                 'count' => $primary['count'],
             ],
@@ -235,6 +242,8 @@ class Service implements InjectionAwareInterface
             'recent' => $recent,
             'last_cron' => $di['mod_service']('system')->getParamValue('last_cron_exec'),
             'version' => LiddieGateway::VERSION,
+            // The one word of the core term table for a payment held for the merchant's review.
+            'review_label' => \LiddieFOSSBilling\I18n\Text::statusLabel(\LiddieFOSSBilling\Vendor\Liddie\PluginCore\Domain\CustomerStatus::UnderReview),
         ];
     }
 
@@ -282,23 +291,6 @@ class Service implements InjectionAwareInterface
         }
 
         return FossFactory::gateway($di, $primary['config']);
-    }
-
-    /**
-     * The invoice currency the admin minimums are shown in: the only currency the Liddie gateway
-     * accepts when it accepts exactly one, else the store's default currency.
-     */
-    private function storeCurrency(int $gatewayId): string
-    {
-        $db = FossFactory::database($this->requireDi());
-        $accepted = json_decode((string) ($db->fetchRow('SELECT accepted_currencies FROM pay_gateway WHERE id = ?', [$gatewayId])['accepted_currencies'] ?? ''), true);
-        if (\is_array($accepted) && \count($accepted) === 1 && \is_string($accepted[0] ?? null) && preg_match('/^[A-Za-z]{3}$/D', $accepted[0]) === 1) {
-            return strtoupper($accepted[0]);
-        }
-        $row = $db->fetchRow('SELECT code FROM currency WHERE is_default = 1 ORDER BY id ASC LIMIT 1');
-        $code = \is_string($row['code'] ?? null) ? strtoupper($row['code']) : '';
-
-        return preg_match('/^[A-Z]{3}$/D', $code) === 1 ? $code : 'USD';
     }
 
     private function requireDi(): \Pimple\Container

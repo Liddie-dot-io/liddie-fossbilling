@@ -185,16 +185,53 @@ final class TextAndRendererTest extends TestCase
     {
         $renderer = new CheckoutRenderer('https://b.example/lib/Liddie/', 'https://b.example/p', '49.90', 'EUR', true);
 
-        $html = $renderer->render(new CheckoutView(CheckoutView::CHOOSE, ['LTC', 'USDT_TRC20', 'ETH_BASE']));
+        $html = $renderer->render(new CheckoutView(CheckoutView::CHOOSE, ['LTC', 'USDT_TRC20', 'ETH_BASE', 'USDC_SOL']));
 
-        self::assertStringContainsString('<span class="liddie-coin-name">LTC (Litecoin)</span>', $html);
-        self::assertStringContainsString('<span class="liddie-coin-name">USDT (Tron)</span><span class="liddie-coin-full">Tether USD</span>', $html);
-        self::assertStringContainsString('<span class="liddie-coin-name">ETH (Base)</span>', $html);
-        self::assertStringNotContainsString('<span class="liddie-coin-full">Litecoin</span>', $html, 'No line that only repeats the network');
+        self::assertStringContainsString('<span class="liddie-coin-name">LTC (Litecoin)</span></span>', $html);
+        self::assertStringContainsString('<span class="liddie-coin-name">USDT (Tron)</span></span>', $html);
+        self::assertStringContainsString('<span class="liddie-coin-name">ETH (Base)</span></span>', $html);
+        self::assertStringContainsString('<span class="liddie-coin-name">USDC (Solana)</span></span>', $html);
+        // FB-V3: the tile is named by the one core format "SYMBOL (Network)" only, with no
+        // second name line ("Tether USD", "USD Coin") that the term table does not show.
+        self::assertStringNotContainsString('Tether USD', $html);
+        self::assertStringNotContainsString('USD Coin', $html);
+        self::assertStringNotContainsString('liddie-coin-full', $html);
         self::assertStringContainsString('src="https://b.example/lib/Liddie/liddie-core/assets/coins/ltc.svg"', $html);
         self::assertStringContainsString('src="https://b.example/lib/Liddie/liddie-core/assets/coins/base.svg"', $html);
         self::assertStringContainsString('src="https://b.example/lib/Liddie/assets/liddie.svg"', $html);
         self::assertSame('USDT (Polygon)', CoinCatalogue::label('USDT_POLYGON'));
+    }
+
+    public function testPayAgainStatesThePaymentAndLinksToThePaymentPageWithoutRedirecting(): void
+    {
+        $renderer = new CheckoutRenderer('https://b.example/lib/Liddie/', 'https://b.example/invoice/banklink/h/3', '49.90', 'EUR', true);
+
+        $html = $renderer->render(new CheckoutView(CheckoutView::PAY_AGAIN, [], null, 'The payment expired before it was completed. You can pay the order again.', 'warning'));
+
+        self::assertStringContainsString('data-liddie-status="pay_again"', $html);
+        self::assertStringContainsString('>The payment expired before it was completed. You can pay the order again.<', $html);
+        self::assertStringContainsString('<a class="btn btn-primary liddie-continue" href="https://b.example/invoice/banklink/h/3">Continue to payment</a>', $html);
+        self::assertStringNotContainsString('<script', $html);
+        self::assertStringNotContainsString('liddie_return', $html, 'Paying again leaves the return page');
+    }
+
+    public function testAPickerShowsTheStateOfTheClosedPaymentAboveTheCoins(): void
+    {
+        $renderer = new CheckoutRenderer('https://b.example/lib/Liddie/', 'https://b.example/p', '49.90', 'EUR', true);
+
+        $html = $renderer->render(new CheckoutView(CheckoutView::CHOOSE, ['LTC', 'DOGE'], null, 'The payment was cancelled. You can pay the order again.', 'warning'));
+
+        self::assertMatchesRegularExpression('/class="alert alert-warning liddie-message" role="status">The payment was cancelled\. You can pay the order again\.<\/div>.*<form method="get"/s', $html);
+    }
+
+    /** FB-V3: at 390px the header buttons of the admin page overflowed (flex-nowrap) and the page scrolled sideways. */
+    public function testTheAdminHeaderButtonsWrapOnNarrowScreens(): void
+    {
+        $twig = (string) file_get_contents(__DIR__ . '/../../src/modules/Liddie/templates/admin/mod_liddie_index.html.twig');
+
+        self::assertStringContainsString('<div class="card-actions btn-list liddie-actions">', $twig);
+        self::assertStringNotContainsString('flex-nowrap', $twig);
+        self::assertStringContainsString('.liddie-actions { flex-wrap: wrap;', $twig);
     }
 
     public function testANoticeIsShownAndStopsTheAutomaticRedirect(): void

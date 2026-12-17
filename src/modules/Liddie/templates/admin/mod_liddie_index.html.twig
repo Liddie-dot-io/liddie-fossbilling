@@ -49,7 +49,7 @@
                 </div>
             </div>
             {% if gw %}
-                <div class="card-actions btn-list flex-nowrap">
+                <div class="card-actions btn-list liddie-actions">
                     <a class="btn btn-outline-secondary" href="{{ ('invoice/gateway/' ~ gw.id)|url }}">
                         <svg class="icon"><use href="#settings" /></svg>
                         {{ 'Gateway settings'|trans }}
@@ -143,6 +143,9 @@
                                         <li>{{ coin.name }}{% if coin.minimum %} <span class="text-secondary">{{ coin.minimum }}</span>{% endif %}</li>
                                     {% endfor %}
                                 </ul>
+                                {% if gw.minimums_pending %}
+                                    <div class="form-hint mt-1">{{ 'A minimum is shown in your Liddie display currency once Liddie has confirmed that currency for this store.'|trans }}</div>
+                                {% endif %}
                             {% endif %}
                         </div>
                     </div>
@@ -181,7 +184,7 @@
         <div class="row row-cards mb-3">
             {% for item in [
                 {label: 'Awaiting payment'|trans, value: counts.awaiting, tone: 'text-secondary'},
-                {label: 'Needs review'|trans, value: counts.review, tone: counts.review > 0 ? 'text-warning' : 'text-secondary'},
+                {label: liddie.review_label, value: counts.review, tone: counts.review > 0 ? 'text-warning' : 'text-secondary'},
                 {label: 'Paid'|trans, value: counts.paid, tone: 'text-success'},
                 {label: 'Awaiting application'|trans, value: counts.due, tone: counts.due > 0 ? 'text-danger' : 'text-secondary'}
             ] %}
@@ -200,7 +203,7 @@
             <div class="card-header">
                 <div>
                     <h3 class="card-title">{{ 'Liddie payments'|trans }}</h3>
-                    <p class="card-subtitle">{{ 'Invoices that started a Liddie payment. Invoices that need review are listed first.'|trans }}</p>
+                    <p class="card-subtitle">{{ 'Invoices that started a Liddie payment. Invoices under review are listed first.'|trans }}</p>
                 </div>
             </div>
             <div class="table-responsive">
@@ -238,8 +241,8 @@
                                     <div class="d-flex flex-wrap gap-1">
                                     {% set tone = {paid: 'bg-success-lt', partially_paid: 'bg-warning-lt', underpaid: 'bg-warning-lt', under_review: 'bg-warning-lt', processing: 'bg-info-lt'}[row.paymentStatus] ?? 'bg-secondary-lt' %}
                                     <span class="badge text-nowrap {{ tone }}">{{ row.paymentLabel }}</span>
-                                    {% if row.needsReview %}
-                                        <span class="badge text-nowrap bg-warning-lt">{{ 'Needs review'|trans }}</span>
+                                    {% if row.reviewBadge %}
+                                        <span class="badge text-nowrap bg-warning-lt">{{ liddie.review_label }}</span>
                                     {% endif %}
                                     {% if row.fulfilmentDue %}
                                         <span class="badge text-nowrap bg-danger-lt">{{ 'Awaiting application'|trans }}</span>
@@ -279,6 +282,11 @@
 
     <style>
         .liddie-logo-dark { display: none; }
+        .liddie-actions { flex-wrap: wrap; margin-left: auto; min-width: 0; }
+        @media (max-width: 575.98px) {
+            .liddie-actions { margin-left: 0; width: 100%; }
+            .liddie-actions > a, .liddie-actions > form, .liddie-actions > form > .btn { width: 100%; }
+        }
         .liddie-currencies { grid-column: 1 / -1; order: 1; }
         .liddie-currency-list { columns: 18rem; column-gap: 2rem; }
         .liddie-currency-list li { break-inside: avoid; }

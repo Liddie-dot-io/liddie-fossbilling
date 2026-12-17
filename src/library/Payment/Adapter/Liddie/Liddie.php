@@ -147,18 +147,17 @@ class Payment_Adapter_Liddie implements FOSSBilling\InjectionAwareInterface
             throw new Payment_Exception('Invoice not found', null, 404);
         }
 
+        $paymentPage = $this->di()['url']->link('invoice/banklink/' . $invoice->hash . '/' . (int) ($this->config['gateway_id'] ?? 0));
         if ($this->problems !== []) {
             $this->logProblems();
             $view = new CheckoutView(CheckoutView::REFUSED, [], null, Text::forCreationFailure(new PaymentCreationFailed(PaymentCreationFailed::NOT_CONFIGURED, 'not configured')), 'danger', null, false, PaymentCreationFailed::NOT_CONFIGURED);
         } else {
-            $returnUrl = is_string($this->config['redirect_url'] ?? null) ? $this->config['redirect_url'] : '';
-            $cancelUrl = is_string($this->config['invoice_url'] ?? null) ? $this->config['invoice_url'] : $returnUrl;
-            $view = (new CheckoutFlow($gateway))->view($invoiceId, $this->requestedCoin(), new CheckoutUrls($returnUrl, $cancelUrl), $this->requestedSwitchToken(), FossFactory::moduleActive($this->di()));
+            $view = (new CheckoutFlow($gateway))->view($invoiceId, $this->requestedCoin(), self::checkoutUrls($paymentPage), $this->requestedSwitchToken(), FossFactory::moduleActive($this->di()), $this->requestedReturn());
         }
 
         $renderer = new CheckoutRenderer(
             rtrim($this->di()['tools']->url('/library/Payment/Adapter/Liddie'), '/') . '/',
-            $this->di()['url']->link('invoice/banklink/' . $invoice->hash . '/' . (int) ($this->config['gateway_id'] ?? 0)),
+            $paymentPage,
             $invoice->total,
             $invoice->currency,
             (bool) ($this->config['auto_redirect'] ?? false),
@@ -227,6 +226,31 @@ class Payment_Adapter_Liddie implements FOSSBilling\InjectionAwareInterface
         }
 
         return __trans('The Liddie settings were not saved.') . ' ' . implode(' ', $items);
+    }
+
+    /**
+     * Where Liddie sends the payer back, after paying and after leaving the checkout: this
+     * payment page with the return marker, which reads the payment back and states its state
+     * (received and remaining for a partial payment, expired, cancelled). Not FOSSBilling's
+     * ipn.php redirect, which lands on the bare invoice and records a transaction for every
+     * return.
+     */
+    public static function checkoutUrls(string $paymentPageUrl): CheckoutUrls
+    {
+        $returnUrl = CheckoutFlow::returnUrl($paymentPageUrl);
+
+        return new CheckoutUrls($returnUrl, $returnUrl);
+    }
+
+    /** Whether the payer is coming back from the Liddie checkout (CheckoutFlow::RETURN_MARKER). */
+    private function requestedReturn(): bool
+    {
+        $request = $this->di['request'] ?? null;
+        if (!is_object($request) || !isset($request->query)) {
+            return false;
+        }
+
+        return $request->query->get(CheckoutFlow::RETURN_MARKER) === '1';
     }
 
     /** The coin the payer picked on the payment page (validated against the store's list later). */

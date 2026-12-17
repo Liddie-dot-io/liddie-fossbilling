@@ -97,6 +97,16 @@ final class GlueTest extends TestCase
         self::assertSame(Fixtures::PAYMENT, $rows[1]['txn_id']);
     }
 
+    public function testTheReturnAndCancelAddressesAreThePaymentPageWithTheReturnMarkerNotIpn(): void
+    {
+        $urls = \Payment_Adapter_Liddie::checkoutUrls('https://billing.example/invoice/banklink/abc/3');
+
+        self::assertSame('https://billing.example/invoice/banklink/abc/3?liddie_return=1', $urls->returnUrl);
+        self::assertSame($urls->returnUrl, $urls->cancelUrl, 'Leaving the checkout also lands on the payment state, not on the bare invoice');
+        self::assertStringNotContainsString('ipn.php', $urls->returnUrl, 'ipn.php records a FOSSBilling transaction for every request');
+        self::assertSame('https://b.example/p?x=1&liddie_return=1', \LiddieFOSSBilling\Checkout\CheckoutFlow::returnUrl('https://b.example/p?x=1'));
+    }
+
     public function testTheModuleCountsAsActiveOnlyWhenInstalled(): void
     {
         self::assertFalse(FossFactory::moduleActive($this->di()), 'a missing row means the module is not active');

@@ -15,6 +15,8 @@ final class CheckoutView
     public const STATUS = 'status';
     /** The payer picked another coin while an unfunded payment is open: confirm before it is cancelled. */
     public const CONFIRM_SWITCH = 'confirm_switch';
+    /** Back from the checkout after the payment expired or was cancelled, one coin or none: a link to pay again, nothing started. */
+    public const PAY_AGAIN = 'pay_again';
 
     /**
      * @param list<string> $coins Tickers the payer can pick on this view (empty: no picker).

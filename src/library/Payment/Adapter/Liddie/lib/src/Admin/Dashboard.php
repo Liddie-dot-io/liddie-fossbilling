@@ -50,7 +50,7 @@ final class Dashboard
      * the state of the invoice's Liddie payment (core status word), which is not the invoice's
      * own state: a payment can settle on an invoice that was already closed.
      *
-     * @return list<array{invoiceId: int, state: string, needsReview: bool, fulfilmentDue: bool, paymentIds: list<string>, paidBy: ?string, updatedAt: string, notes: list<array{note: string, at: string}>, paymentStatus: string, paymentLabel: string}>
+     * @return list<array{invoiceId: int, state: string, needsReview: bool, fulfilmentDue: bool, paymentIds: list<string>, paidBy: ?string, updatedAt: string, notes: list<array{note: string, at: string}>, paymentStatus: string, paymentLabel: string, reviewBadge: bool}>
      */
     public function recent(int $limit = 25): array
     {
@@ -81,6 +81,9 @@ final class Dashboard
                 'notes' => $notes,
                 'paymentStatus' => $status->value,
                 'paymentLabel' => Text::statusLabel($status),
+                // The review flag gets its own badge only when the payment state does not
+                // already say "Under review" (one word per state, never two).
+                'reviewBadge' => $needsReview && $status !== CustomerStatus::UnderReview,
             ];
         }
 
@@ -152,24 +155,41 @@ final class Dashboard
     }
 
     /**
+     * The invoice currency of the latest Liddie payment of this store: Liddie created it, so
+     * that was the account's display currency then. Fills the gap for payments created before
+     * StoreAlerts recorded the display currency (0.2.1). Null when there is none.
+     */
+    public function latestPaymentCurrency(): ?string
+    {
+        try {
+            $row = $this->db->fetchRow('SELECT i.currency FROM liddie_payment p JOIN invoice i ON i.id = p.invoice_id ORDER BY p.id DESC LIMIT 1');
+        } catch (\PDOException | \RuntimeException) {
+            return null;
+        }
+        $code = \is_string($row['currency'] ?? null) ? strtoupper($row['currency']) : '';
+
+        return preg_match('/^[A-Z]{3}$/D', $code) === 1 ? $code : null;
+    }
+
+    /**
      * The coins offered at checkout for the admin summary: the core term-table name and the
-     * minimum line from the same source as the payment page (the core prefetch). The figure is
-     * in the store's invoice currency when Liddie stated it or its rate is known; before that,
-     * a store invoicing in another currency than USD sees the published USD figure, which is
-     * what Liddie publishes (payers never see a USD figure on a EUR invoice).
+     * minimum line from the same source as the payment page (the core prefetch), in the
+     * account's display currency, the only currency Liddie applies to this merchant. While
+     * that currency is unknown (no payment created yet), or its figure is not known in it, no
+     * figure is shown: never the published USD figure for an account that bills in EUR.
      *
      * @param list<string> $coins
+     * @param string|null $displayCurrency StoreAlerts::displayCurrency(), null while unknown.
      * @return list<array{code: string, name: string, minimum: ?string}>
      */
-    public static function offeredCurrencies(array $coins, ?PublishedMinimums $minimums, string $storeCurrency): array
+    public static function offeredCurrencies(array $coins, ?PublishedMinimums $minimums, ?string $displayCurrency): array
     {
         $result = [];
         foreach ($coins as $coin) {
             $line = null;
-            if ($minimums !== null) {
-                $amount = $minimums->threshold($coin, $storeCurrency)->amount;
-                $usd = $minimums->usdMinimum($coin);
-                $line = $amount !== null ? Text::minimumLine($amount, strtoupper($storeCurrency)) : ($usd !== null ? Text::minimumLine($usd, 'USD') : null);
+            if ($minimums !== null && $displayCurrency !== null && preg_match('/^[A-Z]{3}$/D', $displayCurrency) === 1) {
+                $amount = $minimums->threshold($coin, $displayCurrency)->amount;
+                $line = $amount !== null ? Text::minimumLine($amount, $displayCurrency) : null;
             }
             $result[] = [
                 'code' => $coin,

@@ -752,6 +752,152 @@ final class PaymentFlowTest extends TestCase
         self::assertSame(Fixtures::PAYMENT, $this->h->row()['paid_by_payment_id'] ?? null);
     }
 
+    // FB-V3-01: the payer comes back to the payment page, which states the payment
+
+    /** @param array<string, mixed> $payment */
+    private function scriptRepeated(array $payment, int $times = 6): void
+    {
+        $this->h->script(array_fill(0, $times, Fixtures::ok($payment)));
+    }
+
+    private function noPaymentWasCreatedOrCancelled(): void
+    {
+        foreach ($this->h->transport->requests as $request) {
+            self::assertSame('GET', $request['method'], 'The return never creates or cancels a payment');
+        }
+    }
+
+    public function testBackFromAPartialPaymentThePageShowsReceivedRemainingAndContinue(): void
+    {
+        $gateway = $this->h->gateway(['DOGE', 'LTC', 'BTC']);
+        $gateway->orders()->attachPayment('7', Fixtures::PAYMENT);
+        $this->scriptRepeated(Fixtures::payment('PARTIALLY_PAID', ['amount' => 0.6, 'amountExact' => '0.6', 'amountPaid' => 0.2, 'amountPaidExact' => '0.2']));
+
+        $view = (new CheckoutFlow($gateway))->view(Fixtures::INVOICE, null, $this->urls, null, true, true);
+
+        self::assertSame(CheckoutView::REDIRECT, $view->kind);
+        self::assertTrue($view->resumed);
+        self::assertNotNull($view->checkoutUrl, 'Continue to payment');
+        self::assertSame('Part of your payment was received, but the order total is not covered yet. Return to the payment page to send the remaining amount. Received: 0.2 LTC. Remaining: 0.4 LTC.', $view->notice);
+        self::assertSame([Fixtures::PAYMENT], $gateway->orders()->find('7')?->paymentIds);
+        $this->noPaymentWasCreatedOrCancelled();
+    }
+
+    /** @return iterable<string, array{0: string, 1: string}> */
+    public static function closedPayments(): iterable
+    {
+        yield 'expired' => ['EXPIRED', 'The payment expired before it was completed. You can pay the order again.'];
+        yield 'cancelled' => ['CANCELLED', 'The payment was cancelled. You can pay the order again.'];
+    }
+
+    #[DataProvider('closedPayments')]
+    public function testBackFromAnExpiredOrCancelledPaymentThePageSaysSoAboveThePickerAndStartsNothing(string $status, string $sentence): void
+    {
+        $gateway = $this->h->gateway(['DOGE', 'LTC']);
+        $gateway->orders()->attachPayment('7', Fixtures::PAYMENT);
+        $this->scriptRepeated(Fixtures::payment($status, ['amountPaid' => 0, 'amountPaidExact' => '0']));
+
+        $view = (new CheckoutFlow($gateway))->view(Fixtures::INVOICE, null, $this->urls, null, true, true);
+
+        self::assertSame(CheckoutView::CHOOSE, $view->kind);
+        self::assertSame($sentence, $view->message);
+        self::assertSame('warning', $view->tone);
+        self::assertSame(['DOGE', 'LTC'], $view->coins);
+        $this->noPaymentWasCreatedOrCancelled();
+    }
+
+    #[DataProvider('closedPayments')]
+    public function testBackFromAnExpiredOrCancelledPaymentWithOneCoinOffersToPayAgainWithoutStartingIt(string $status, string $sentence): void
+    {
+        $gateway = $this->h->gateway(['LTC']);
+        $gateway->orders()->attachPayment('7', Fixtures::PAYMENT);
+        $this->scriptRepeated(Fixtures::payment($status, ['amountPaid' => 0, 'amountPaidExact' => '0']));
+
+        $view = (new CheckoutFlow($gateway))->view(Fixtures::INVOICE, null, $this->urls, null, true, true);
+
+        self::assertSame(CheckoutView::PAY_AGAIN, $view->kind);
+        self::assertSame($sentence, $view->message);
+        self::assertSame([Fixtures::PAYMENT], $gateway->orders()->find('7')?->paymentIds, 'No new payment from the return itself');
+        $this->noPaymentWasCreatedOrCancelled();
+    }
+
+    public function testBackWhileThePaymentIsConfirmingThePageSaysSoWithoutAPaymentStep(): void
+    {
+        $gateway = $this->h->gateway(['DOGE', 'LTC']);
+        $gateway->orders()->attachPayment('7', Fixtures::PAYMENT);
+        $this->scriptRepeated(Fixtures::payment('CONFIRMING'));
+
+        $view = (new CheckoutFlow($gateway))->view(Fixtures::INVOICE, null, $this->urls, null, true, true);
+
+        self::assertSame(CheckoutView::STATUS, $view->kind);
+        self::assertSame('Your payment is being confirmed on the network. This page will update when it is complete.', $view->message);
+        self::assertSame([], $view->coins);
+    }
+
+    public function testBackFromAFinishedPaymentThePageSaysItIsPaid(): void
+    {
+        $gateway = $this->h->gateway(['DOGE', 'LTC']);
+        $gateway->orders()->attachPayment('7', Fixtures::PAYMENT);
+        $this->scriptRepeated(Fixtures::payment('FINISHED'));
+
+        $view = (new CheckoutFlow($gateway))->view(Fixtures::INVOICE, null, $this->urls, null, true, true);
+
+        self::assertSame(CheckoutView::STATUS, $view->kind);
+        self::assertSame('Thank you. Your payment was received and your order is confirmed.', $view->message);
+        self::assertSame(1, $this->h->billing->credits(Fixtures::INVOICE));
+    }
+
+    public function testRepeatedReturnsToThePaymentPageReadBackOnceAndStillStateTheRecordedPayment(): void
+    {
+        $gateway = $this->h->gateway(['DOGE', 'LTC']);
+        $gateway->orders()->attachPayment('7', Fixtures::PAYMENT);
+        $this->h->script([Fixtures::ok(Fixtures::payment('EXPIRED', ['amountPaid' => 0, 'amountPaidExact' => '0']))]);
+
+        (new CheckoutFlow($gateway))->view(Fixtures::INVOICE, null, $this->urls, null, true, true);
+        $again = (new CheckoutFlow($gateway))->view(Fixtures::INVOICE, null, $this->urls, null, true, true);
+
+        self::assertCount(1, $this->h->transport->requests, 'A reload inside the cooldown spends no API request');
+        self::assertSame('The payment expired before it was completed. You can pay the order again.', $again->message);
+    }
+
+    public function testThePlainLinkAfterAnExpiredPaymentShowsTheSentenceAboveThePicker(): void
+    {
+        $gateway = $this->h->gateway(['DOGE', 'LTC']);
+        $gateway->orders()->attachPayment('7', Fixtures::PAYMENT);
+        $this->h->script([Fixtures::ok(Fixtures::payment('EXPIRED', ['amountPaid' => 0, 'amountPaidExact' => '0']))]);
+
+        $view = (new CheckoutFlow($gateway))->view(Fixtures::INVOICE, null, $this->urls);
+
+        self::assertSame(CheckoutView::CHOOSE, $view->kind);
+        self::assertSame('The payment expired before it was completed. You can pay the order again.', $view->message);
+        $this->noPaymentWasCreatedOrCancelled();
+    }
+
+    public function testThePlainLinkAfterACancelledPaymentWhoseReadBackFailsUsesTheRecordedOutcome(): void
+    {
+        $gateway = $this->h->gateway(['DOGE', 'LTC']);
+        $gateway->orders()->attachPayment('7', Fixtures::PAYMENT);
+        $gateway->events()->remember('liddie:7:cancelled:' . Fixtures::PAYMENT);
+        $this->h->script([ScriptedTransport::edgeChallenge(), ScriptedTransport::edgeChallenge(), ScriptedTransport::edgeChallenge()]);
+
+        $view = (new CheckoutFlow($gateway))->view(Fixtures::INVOICE, null, $this->urls);
+
+        self::assertSame(CheckoutView::CHOOSE, $view->kind);
+        self::assertSame('The payment was cancelled. You can pay the order again.', $view->message);
+    }
+
+    public function testAnOpenPaymentReadBackThatLiesAboutItsIdIsNotNamedAsExpired(): void
+    {
+        $gateway = $this->h->gateway(['DOGE', 'LTC']);
+        $gateway->orders()->attachPayment('7', Fixtures::PAYMENT);
+        $this->h->script([Fixtures::ok(Fixtures::payment('EXPIRED', ['_id' => Fixtures::PAYMENT_2, 'amountPaid' => 0, 'amountPaidExact' => '0']))]);
+
+        $view = (new CheckoutFlow($gateway))->view(Fixtures::INVOICE, null, $this->urls);
+
+        self::assertSame(CheckoutView::CHOOSE, $view->kind);
+        self::assertNull($view->message, 'Another payment\'s state is never shown for this one');
+    }
+
     // The payer coming back from the hosted checkout
 
     public function testReturnWithTheRightHashReadsBackAndPaysOnce(): void

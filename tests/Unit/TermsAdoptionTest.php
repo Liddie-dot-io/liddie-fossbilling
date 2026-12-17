@@ -21,6 +21,7 @@ use PHPUnit\Framework\TestCase;
 final class TermsAdoptionTest extends TestCase
 {
     private const SOURCE = __DIR__ . '/../../src';
+    private const ROOT = __DIR__ . '/../..';
 
     public function testTheMethodTitleAndCoinSelectorAreTheCoreTerms(): void
     {
@@ -66,7 +67,11 @@ final class TermsAdoptionTest extends TestCase
         self::assertSame($messages['partiallyPaid'] . ' Received: 0.3 LTC. Remaining: 0.3 LTC.', Text::partiallyPaid('0.3', '0.3', 'LTC'));
     }
 
-    /** No local variant of a term-table concept is left anywhere in the adapter or its module. */
+    /**
+     * No local variant of a term-table concept is left anywhere the merchant or the payer reads
+     * the adapter: its PHP, its templates (.twig, .tpl), its manifests and XML, the README and the
+     * docs. The bundled core (liddie-core/) is the table itself and is not scanned.
+     */
     public function testNoOldLocalVariantIsLeftInTheSource(): void
     {
         $old = [
@@ -81,23 +86,62 @@ final class TermsAdoptionTest extends TestCase
             'this invoice is paid.',
             'Choose another currency',
             "'On hold'",
+            // FB-V3: a second word for the review state next to the core "Under review".
+            'Needs review',
+            'need review',
+            // FB-V3: a second coin name under the tile ("Tether USD", "USD Coin"): the table names a coin "SYMBOL (Network)" only.
+            'Tether USD',
+            'USD Coin',
+            'fullName(',
+            'liddie-coin-full',
+            // FB-V3: the payment method title is "Pay with crypto", never a bare "Crypto".
+            '"Crypto"',
+            "'Crypto'",
+            'Cryptocurrency (Liddie)',
         ];
-        $files = new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator(self::SOURCE, \FilesystemIterator::SKIP_DOTS));
         $checked = 0;
-        foreach ($files as $file) {
-            if (!$file instanceof \SplFileInfo) {
-                continue;
-            }
-            $path = str_replace('\\', '/', $file->getPathname());
-            if (str_contains($path, '/liddie-core/') || !preg_match('/\.(php|twig)$/D', $path)) {
-                continue;
-            }
+        foreach ($this->scannedFiles() as $path) {
             $source = (string) file_get_contents($path);
             foreach ($old as $variant) {
                 self::assertStringNotContainsString($variant, $source, $path);
             }
             $checked++;
         }
-        self::assertGreaterThan(20, $checked);
+        self::assertGreaterThan(30, $checked);
+    }
+
+    /** The scan reaches every kind of file the merchant or the payer reads. */
+    public function testTheVariantScanCoversTemplatesManifestsAndDocs(): void
+    {
+        $kinds = [];
+        foreach ($this->scannedFiles() as $path) {
+            $kinds[pathinfo($path, PATHINFO_EXTENSION)] = true;
+        }
+        foreach (['php', 'twig', 'json', 'md'] as $kind) {
+            self::assertArrayHasKey($kind, $kinds, $kind);
+        }
+        self::assertContains(str_replace('\\', '/', realpath(self::ROOT . '/README.md') ?: ''), $this->scannedFiles());
+    }
+
+    /** @return list<string> */
+    private function scannedFiles(): array
+    {
+        $paths = [];
+        foreach ([self::SOURCE, self::ROOT . '/docs'] as $dir) {
+            $files = new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($dir, \FilesystemIterator::SKIP_DOTS));
+            foreach ($files as $file) {
+                if (!$file instanceof \SplFileInfo) {
+                    continue;
+                }
+                $path = str_replace('\\', '/', $file->getRealPath() ?: $file->getPathname());
+                if (str_contains($path, '/liddie-core/') || preg_match('/\.(php|twig|tpl|xml|json|md)$/D', $path) !== 1) {
+                    continue;
+                }
+                $paths[] = $path;
+            }
+        }
+        $paths[] = str_replace('\\', '/', realpath(self::ROOT . '/README.md') ?: self::ROOT . '/README.md');
+
+        return $paths;
     }
 }

@@ -14,9 +14,9 @@ been submitted.
 | Name | Liddie |
 | Author | Liddie (https://liddie.io) |
 | License | Apache-2.0 |
-| Latest version | 0.2.0 |
+| Latest version | 0.2.1 |
 | Compatibility | FOSSBilling 0.8 (tested on 0.8.9), PHP 8.2 or later |
-| Download | GitHub release asset `liddie-fossbilling-0.2.0.zip` (to be published) |
+| Download | GitHub release asset `liddie-fossbilling-0.2.1.zip` (to be published) |
 | Source | GitHub repository `liddie-fossbilling` under the Liddie organization (to be published) |
 | Documentation | README of the repository; https://docs.liddie.io |
 | Icon | `src/modules/Liddie/icon.svg` |

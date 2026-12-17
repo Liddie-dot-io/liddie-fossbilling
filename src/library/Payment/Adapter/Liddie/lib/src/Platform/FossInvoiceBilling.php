@@ -131,7 +131,7 @@ final class FossInvoiceBilling implements InvoiceBilling
             $tx->txn_id = $paymentId;
             $tx->status = 'processing';
             $tx->ipn = json_encode(['source' => 'liddie-reconcile', 'payment_id' => $paymentId], JSON_THROW_ON_ERROR);
-            $tx->note = 'Recorded by the Liddie scheduled check after reading the payment back from Liddie.';
+            $tx->note = 'Recorded by Liddie after reading the payment back from Liddie (scheduled check or the payer returning from the checkout).';
             $tx->created_at = $now;
             $tx->updated_at = $now;
             $transactionId = (int) $this->service('db')->store($tx);

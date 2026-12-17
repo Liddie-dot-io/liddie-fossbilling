@@ -4,14 +4,18 @@ declare(strict_types=1);
 
 namespace LiddieFOSSBilling\Checkout;
 
+use LiddieFOSSBilling\Admin\Dashboard;
 use LiddieFOSSBilling\Admin\StoreAlerts;
 use LiddieFOSSBilling\Billing\InvoiceSnapshot;
+use LiddieFOSSBilling\Db\Row;
 use LiddieFOSSBilling\I18n\Text;
+use LiddieFOSSBilling\Ipn\IpnProcessor;
 use LiddieFOSSBilling\LiddieGateway;
 use LiddieFOSSBilling\Store\InvoiceOrderStore;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Api\ApiFailure;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Domain\CheckoutUrls;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Domain\CustomerStatus;
+use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Domain\Order;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Domain\Outcome;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Service\MinimumHint;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Service\PaymentCreationFailed;
@@ -40,6 +44,13 @@ use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Support\Decimal;
  *   first asks to confirm (a deposit may already be on its way): only the confirm link,
  *   which carries a token bound to the invoice, the open payment and the new coin, cancels
  *   the open payment. A plain GET (a prefetcher, a forwarded link) never cancels anything.
+ * - The payer coming back from the Liddie checkout lands on this page (returnUrl(), marker
+ *   liddie_return=1), not on the bare invoice: the payment is read back once per cooldown,
+ *   then the page states the payment state with the core sentence. A partial payment
+ *   continues with what was received and what remains; an expired or cancelled one says
+ *   so above the picker (or above a link to pay again), and never starts a payment by itself.
+ *   Pending, underpaid or in-review payments show their sentence and no payment step.
+ * - The plain link after an expired or cancelled payment shows that sentence above the picker.
  * - A refusal is shown as a clear, safe message; a below-minimum refusal quotes the minimum
  *   Liddie stated in the invoice currency (never a USD figure on a EUR invoice), teaches the
  *   prefetch, and leaves the other coins to pick. A refusal caused by the store's setup
@@ -67,6 +78,9 @@ final class CheckoutFlow
     /** How long a display-currency refusal is trusted to refuse that invoice currency locally. */
     public const CURRENCY_REFUSAL_SECONDS = 900;
 
+    /** Query marker of the return from the Liddie checkout (returnUrl()). */
+    public const RETURN_MARKER = 'liddie_return';
+
     /** @var array<string, array<string, mixed>> Payments read back during this request (display reuse only). */
     private array $read = [];
 
@@ -77,12 +91,19 @@ final class CheckoutFlow
     /**
      * @param bool $acceptNewPayments False when the Liddie module (the scheduled payment check) is
      *     not active: no payment is started, because a lost webhook would never be applied.
+     * @param bool $returned True when the payer came back from the Liddie checkout (RETURN_MARKER).
      */
-    public function view(int $invoiceId, ?string $requestedCoin, CheckoutUrls $urls, ?string $switchToken = null, bool $acceptNewPayments = true): CheckoutView
+    public function view(int $invoiceId, ?string $requestedCoin, CheckoutUrls $urls, ?string $switchToken = null, bool $acceptNewPayments = true, bool $returned = false): CheckoutView
     {
         $invoice = $this->gateway->billing()->invoice($invoiceId);
         if ($invoice === null) {
             return self::refused(PaymentCreationFailed::ORDER_NOT_FOUND, Text::forCreationFailure(new PaymentCreationFailed(PaymentCreationFailed::ORDER_NOT_FOUND, 'not found')));
+        }
+        $returnedStatus = null;
+        if ($returned && $invoice->isUnpaid()) {
+            $returnedStatus = $this->readBackOnReturn($invoiceId);
+            // The read-back may just have paid the invoice.
+            $invoice = $this->gateway->billing()->invoice($invoiceId) ?? $invoice;
         }
         $closed = $this->closedInvoice($invoice);
         if ($closed !== null) {
@@ -101,6 +122,29 @@ final class CheckoutFlow
         $coins = $this->gateway->config()->payCurrencies;
         $order = $this->gateway->orders()->find((string) $invoiceId);
         $paymentIdsBefore = $order->paymentIds ?? [];
+
+        // Back from the Liddie checkout: the payment state decides what the page offers.
+        $stateNotice = null;
+        $closedPayment = null;
+        switch ($returnedStatus) {
+            case CustomerStatus::Processing:
+            case CustomerStatus::Underpaid:
+            case CustomerStatus::UnderReview:
+                return new CheckoutView(CheckoutView::STATUS, [], null, Text::forStatus($returnedStatus), $returnedStatus === CustomerStatus::Processing ? 'info' : 'warning');
+            case CustomerStatus::Expired:
+            case CustomerStatus::Cancelled:
+                $closedPayment = $returnedStatus;
+                break;
+            case CustomerStatus::AwaitingPayment:
+                $stateNotice = Text::forStatus($returnedStatus);
+                break;
+            default:
+                break;
+        }
+        if ($closedPayment !== null && \count($coins) <= 1) {
+            // Never start a new payment from the return itself: the payer chooses to pay again.
+            return new CheckoutView(CheckoutView::PAY_AGAIN, [], null, Text::forStatus($closedPayment), 'warning');
+        }
         // With a payment already attached, the payer may be resuming it: the minimums are only
         // shown, never enforced locally (Liddie decides; a funded payment is never blocked).
         $enforce = $paymentIdsBefore === [];
@@ -123,13 +167,16 @@ final class CheckoutFlow
             // The plain invoice link carries no coin. When the invoice already has an open
             // payment, it decides: money already arriving continues that payment (with the
             // partial-payment notice), an unfunded one preselects its coin in the picker.
-            $open = $order !== null && $order->state->canBecomePaid() ? $this->openPayment($invoiceId, $order->latestPaymentId()) : null;
+            // A payment that expired or was cancelled is named above the picker.
+            $open = $closedPayment === null && $order !== null && $order->state->canBecomePaid() ? $this->openPayment($invoiceId, $order->latestPaymentId()) : null;
             if ($open !== null && $open['funded'] && \in_array($open['currency'], $coins, true)) {
                 $selected = $open['currency'];
             } else {
                 $preselect = $open !== null && \in_array($open['currency'], $coins, true) ? $open['currency'] : null;
+                $closedPayment ??= $open === null && $order !== null ? $this->closedPaymentStatus($invoiceId, $order) : null;
+                $message = $closedPayment !== null ? Text::forStatus($closedPayment) : $stateNotice;
 
-                return new CheckoutView(CheckoutView::CHOOSE, $coins, $preselect, null, null, null, false, null, null, null, $minimums, null, $blocked);
+                return new CheckoutView(CheckoutView::CHOOSE, $coins, $preselect, $message, $closedPayment !== null ? 'warning' : ($message !== null ? 'info' : null), null, false, null, null, null, $minimums, null, $blocked);
             }
         }
 
@@ -179,6 +226,7 @@ final class CheckoutFlow
                 // pay the old address, so say so and do not redirect automatically.
                 $notice = Text::previousPaymentClosed();
             }
+            $notice ??= $stateNotice;
 
             return new CheckoutView(CheckoutView::REDIRECT, $coins, $used, null, null, $result->checkoutUrl, $result->reused, null, null, null, [], $notice);
         }
@@ -186,6 +234,75 @@ final class CheckoutFlow
         $status = CustomerStatus::fromOutcome($outcome);
 
         return new CheckoutView(CheckoutView::STATUS, [], $selected, Text::forStatus($status), $outcome === Outcome::Fulfil ? 'success' : 'info');
+    }
+
+    /**
+     * The URL Liddie sends the payer back to (both after paying and after leaving the
+     * checkout): this payment page with the return marker, so the payer reads the state of
+     * the payment instead of a bare "Unpaid" invoice. Not FOSSBilling's ipn.php, which
+     * records a transaction for every request it receives.
+     */
+    public static function returnUrl(string $paymentPageUrl): string
+    {
+        return $paymentPageUrl . (str_contains($paymentPageUrl, '?') ? '&' : '?') . self::RETURN_MARKER . '=1';
+    }
+
+    /**
+     * The payer is back from the Liddie checkout: read the payment back (at most once per
+     * cooldown, the same budget as the IPN return), else the state recorded locally. Null
+     * when the invoice has no Liddie payment.
+     */
+    private function readBackOnReturn(int $invoiceId): ?CustomerStatus
+    {
+        $orders = $this->gateway->orders();
+        $order = $orders->find((string) $invoiceId);
+        if ($order === null || $order->paymentIds === []) {
+            return null;
+        }
+        if (!$orders->claimReturnCheck($invoiceId, IpnProcessor::RETURN_COOLDOWN_SECONDS)) {
+            return $this->localStatus($invoiceId, $order);
+        }
+        $status = $this->gateway->core()->returnHandler()->handle((string) $invoiceId);
+        $this->gateway->logger()->log('info', 'Return page: the payer came back from the Liddie checkout; payment read back', ['invoiceId' => $invoiceId, 'status' => $status->value]);
+
+        return $status;
+    }
+
+    /** The state of the latest payment from what the adapter recorded (no Liddie request). */
+    private function localStatus(int $invoiceId, Order $order): CustomerStatus
+    {
+        $row = $this->gateway->orders()->row($invoiceId) ?? [];
+
+        return Dashboard::paymentStatus(
+            $invoiceId,
+            \is_string($row['state'] ?? null) ? $row['state'] : InvoiceOrderStore::STATE_PENDING,
+            $order->latestPaymentId(),
+            $this->gateway->events()->keysForInvoice($invoiceId),
+            Row::int($row['needs_review'] ?? null) === 1,
+        );
+    }
+
+    /**
+     * Expired or Cancelled when the latest payment of the invoice is closed that way: from
+     * the read-back of this request when there is one, else from the recorded outcome.
+     */
+    private function closedPaymentStatus(int $invoiceId, Order $order): ?CustomerStatus
+    {
+        $latest = $order->latestPaymentId();
+        if ($latest === null) {
+            return null;
+        }
+        $payment = $this->read[$latest] ?? null;
+        if ($payment !== null && ($payment['_id'] ?? $latest) === $latest) {
+            return match ($payment['status'] ?? null) {
+                'EXPIRED' => CustomerStatus::Expired,
+                'CANCELLED', 'FAILED' => CustomerStatus::Cancelled,
+                default => null,
+            };
+        }
+        $status = $this->localStatus($invoiceId, $order);
+
+        return \in_array($status, [CustomerStatus::Expired, CustomerStatus::Cancelled], true) ? $status : null;
     }
 
     /**

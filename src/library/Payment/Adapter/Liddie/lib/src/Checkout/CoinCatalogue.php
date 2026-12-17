@@ -46,20 +46,6 @@ final class CoinCatalogue
         return Terms::displayName($ticker);
     }
 
-    /**
-     * The coin's full name under the tile name, when it adds information ("Tether USD" under
-     * "USDT (Tron)"); null when it only repeats the symbol or the network ("LTC (Litecoin)").
-     */
-    public static function fullName(string $ticker): ?string
-    {
-        if (!Terms::isTicker($ticker)) {
-            return null;
-        }
-        $name = Terms::coinName($ticker);
-
-        return $name === Terms::symbol($ticker) || $name === Terms::network($ticker) ? null : $name;
-    }
-
     /** Short symbol ("USDT", "ETH"); the bare ticker when unknown. */
     public static function symbol(string $ticker): string
     {

@@ -165,24 +165,102 @@ final class MaintenanceTest extends TestCase
         self::assertSame([], (new Dashboard($this->h->db))->invoiceStatuses([]));
     }
 
-    public function testDashboardNamesTheOfferedCoinsWithTheMinimumInTheStoreCurrencyWhenKnown(): void
+    /**
+     * FB-V3: the admin list quoted the published USD minimums to a merchant whose Liddie account
+     * bills in EUR, figures Liddie never applies to that merchant. The figure is in the display
+     * currency Liddie proved, and omitted until it is known.
+     */
+    public function testDashboardQuotesMinimumsOnlyInTheProvenDisplayCurrency(): void
     {
         $this->h->seedMinimums(['LTC' => '5', 'USDT_TRC20' => '25']);
         $minimums = $this->h->gateway()->minimums();
 
+        // Display currency unknown: no figure at all, never the USD one.
+        self::assertSame([
+            ['code' => 'LTC', 'name' => 'LTC (Litecoin)', 'minimum' => null],
+            ['code' => 'USDT_TRC20', 'name' => 'USDT (Tron)', 'minimum' => null],
+        ], Dashboard::offeredCurrencies(['LTC', 'USDT_TRC20'], $minimums, null));
+
+        // An account that bills in USD: the published USD figure is the one Liddie applies.
         self::assertSame([
             ['code' => 'LTC', 'name' => 'LTC (Litecoin)', 'minimum' => 'Minimum 5.00 USD'],
             ['code' => 'USDT_TRC20', 'name' => 'USDT (Tron)', 'minimum' => 'Minimum 25.00 USD'],
             ['code' => 'XRP', 'name' => 'XRP (XRP Ledger)', 'minimum' => null],
         ], Dashboard::offeredCurrencies(['LTC', 'USDT_TRC20', 'XRP'], $minimums, 'USD'));
 
-        // A EUR store: the published USD figure until Liddie stated a EUR one, then EUR for every coin.
-        self::assertSame('Minimum 25.00 USD', Dashboard::offeredCurrencies(['USDT_TRC20'], $minimums, 'EUR')[0]['minimum']);
+        // An account that bills in EUR: no figure until one is known in EUR, then EUR for every coin.
+        self::assertNull(Dashboard::offeredCurrencies(['USDT_TRC20'], $minimums, 'EUR')[0]['minimum']);
         $minimums->learn(new \LiddieFOSSBilling\Vendor\Liddie\PluginCore\Service\PaymentCreationFailed('below_minimum', 'x', null, '5', true, '4.6', 'EUR'), 'LTC');
         self::assertSame([
             ['code' => 'LTC', 'name' => 'LTC (Litecoin)', 'minimum' => 'Minimum 4.60 EUR'],
             ['code' => 'USDT_TRC20', 'name' => 'USDT (Tron)', 'minimum' => 'Minimum 23.00 EUR'],
         ], Dashboard::offeredCurrencies(['LTC', 'USDT_TRC20'], $minimums, 'EUR'));
         self::assertSame([['code' => 'LTC', 'name' => 'LTC (Litecoin)', 'minimum' => null]], Dashboard::offeredCurrencies(['LTC'], null, 'EUR'));
+        self::assertSame([['code' => 'LTC', 'name' => 'LTC (Litecoin)', 'minimum' => null]], Dashboard::offeredCurrencies(['LTC'], $minimums, 'eur<'), 'A malformed code is never printed');
+    }
+
+    public function testTheDisplayCurrencyIsRecordedOnlyFromWhatLiddieProved(): void
+    {
+        $alerts = new \LiddieFOSSBilling\Admin\StoreAlerts($this->h->db, $this->h->clock);
+        self::assertNull($alerts->displayCurrency());
+
+        $alerts->recordCreated('eur');
+        self::assertSame('EUR', $alerts->displayCurrency(), 'A payment Liddie created proves the display currency');
+        $alerts->recordCreated('USD');
+        self::assertSame('USD', $alerts->displayCurrency(), 'The latest proof wins');
+        $alerts->recordCreated('E<1');
+        self::assertSame('USD', $alerts->displayCurrency(), 'Nothing malformed is stored');
+
+        // Payments created before the record existed: the currency of the latest one.
+        $dashboard = new Dashboard($this->h->db);
+        self::assertNull($dashboard->latestPaymentCurrency(), 'No invoice table read is fatal');
+        $this->h->db->execute('CREATE TABLE invoice (id INTEGER PRIMARY KEY, status TEXT, currency TEXT)');
+        self::assertNull($dashboard->latestPaymentCurrency());
+        $this->h->db->execute("INSERT INTO invoice (id, status, currency) VALUES (40, 'unpaid', 'USD'), (41, 'unpaid', 'eur')");
+        $this->h->gateway()->orders()->attachPayment('40', '6b2400000000000000000040');
+        $this->h->gateway()->orders()->attachPayment('41', '6b2400000000000000000041');
+        self::assertSame('EUR', $dashboard->latestPaymentCurrency());
+    }
+
+    /** FB-V3: one state showed "Under review" next to "Needs review"; one word per state. */
+    public function testAReviewedPaymentShowsTheCoreReviewWordOnce(): void
+    {
+        $orders = $this->h->gateway()->orders();
+        $this->h->billing->add(30, '49.90', 'USD', 'canceled');
+        $orders->attachPayment('30', '6b2400000000000000000030');
+        self::assertFalse($orders->markPaid('30', '6b2400000000000000000030'));
+        $this->h->billing->add(31);
+        $orders->attachPayment('31', '6b2400000000000000000031');
+        $this->h->gateway()->events()->remember('liddie:31:paid:6b2400000000000000000031');
+        $this->h->db->execute('UPDATE liddie_invoice SET needs_review = 1 WHERE invoice_id = 31');
+
+        $rows = [];
+        foreach ((new Dashboard($this->h->db))->recent() as $row) {
+            $rows[$row['invoiceId']] = $row;
+        }
+
+        self::assertSame('Under review', $rows[30]['paymentLabel']);
+        self::assertTrue($rows[30]['needsReview']);
+        self::assertFalse($rows[30]['reviewBadge'], 'No second badge repeating the state');
+        self::assertSame('Paid', $rows[31]['paymentLabel']);
+        self::assertTrue($rows[31]['reviewBadge'], 'A paid payment flagged for review says so once');
+    }
+
+    public function testAGatewayStillNamedLiddieGetsTheCoreTitleOnceAndAMerchantTitleIsKept(): void
+    {
+        $this->h->db->execute('CREATE TABLE pay_gateway (id INTEGER PRIMARY KEY, name TEXT, gateway TEXT)');
+        $this->h->db->execute("INSERT INTO pay_gateway (id, name, gateway) VALUES (1, 'Liddie', 'Liddie'), (2, 'Bitcoin and more', 'Liddie'), (3, 'Liddie', 'Custom')");
+
+        self::assertSame(1, \LiddieFOSSBilling\Admin\DefaultTitle::apply($this->h->db));
+        $names = [];
+        foreach ($this->h->db->fetchAll('SELECT id, name FROM pay_gateway ORDER BY id') as $row) {
+            $names[\LiddieFOSSBilling\Db\Row::int($row['id'] ?? null)] = $row['name'];
+        }
+        self::assertSame([1 => 'Pay with crypto', 2 => 'Bitcoin and more', 3 => 'Liddie'], $names);
+
+        // A merchant who renames it back to "Liddie" keeps that name.
+        $this->h->db->execute("UPDATE pay_gateway SET name = 'Liddie' WHERE id = 1");
+        self::assertSame(0, \LiddieFOSSBilling\Admin\DefaultTitle::apply($this->h->db));
+        self::assertSame('Liddie', $this->h->db->fetchRow('SELECT name FROM pay_gateway WHERE id = 1')['name'] ?? null);
     }
 }

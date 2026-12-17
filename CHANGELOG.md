@@ -6,6 +6,34 @@ All notable changes to Liddie for FOSSBilling are documented here. The format fo
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-17
+
+### Fixed
+
+- The payer returning from the Liddie checkout (after paying or after leaving it) lands on
+  the invoice payment page, which reads the payment back and states it: received and
+  remaining with **Continue to payment** for a partial payment, the expired or cancelled
+  sentence with the coins to pay again, the confirming, underpaid or under-review sentence
+  otherwise. Before, the payer landed on a bare "Unpaid" invoice. The return never starts
+  or cancels a payment by itself.
+- The return no longer goes through FOSSBilling's `ipn.php`, so it no longer adds a
+  transaction without an amount to the invoice on every return. Payments started before
+  0.2.1 keep their old return address.
+- The plain payment link after an expired or cancelled payment says so above the coin
+  picker.
+- Coin tiles show the core name only ("USDT (Tron)"), without a second line ("Tether USD",
+  "USD Coin").
+- The payment method title is "Pay with crypto": the module gives it to a gateway that still
+  carries FOSSBilling's install name "Liddie" (once; a title the merchant chose is kept).
+  The README no longer suggests "Crypto".
+- **Extensions > Liddie** uses one word for a payment held for review, "Under review", and
+  no longer shows "Needs review" next to it.
+- **Extensions > Liddie** lists the minimum of each offered coin in the Liddie display
+  currency of the account, as proven by a created payment, and shows no figure until it is
+  known, instead of the published USD figure.
+- The header buttons of **Extensions > Liddie** wrap on narrow screens instead of making the
+  page scroll sideways.
+
 ## [0.2.0] - 2026-12-17
 
 ### Changed
