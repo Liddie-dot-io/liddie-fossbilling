@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace LiddieFOSSBilling\Platform;
 
 use LiddieFOSSBilling\Billing\InvoiceBilling;
+use LiddieFOSSBilling\Billing\InvoiceMoney;
 use LiddieFOSSBilling\Billing\InvoiceNotPayable;
 use LiddieFOSSBilling\Billing\InvoiceSnapshot;
 use LiddieFOSSBilling\Db\Database;
@@ -33,14 +34,12 @@ final class FossInvoiceBilling implements InvoiceBilling
         if (!\is_object($model) || !isset($model->id)) {
             return null;
         }
-        $total = (float) $this->invoiceService()->getTotalWithTax($model);
-
         return new InvoiceSnapshot(
             (int) $model->id,
             (string) $model->hash,
             (string) $model->status,
             strtoupper((string) $model->currency),
-            number_format(round($total, 2), 2, '.', ''),
+            InvoiceMoney::total($this->invoiceService()->getTotalWithTax($model)),
             (int) $model->client_id,
         );
     }
@@ -49,12 +48,9 @@ final class FossInvoiceBilling implements InvoiceBilling
     {
         $invoice = $this->service('db')->getExistingModelById('Invoice', $invoiceId, 'Invoice not found');
         $invoiceService = $this->invoiceService();
-        $amount = number_format(round((float) $invoiceService->getTotalWithTax($invoice), 2), 2, '.', '');
+        $amount = InvoiceMoney::total($invoiceService->getTotalWithTax($invoice));
         $currency = strtoupper((string) $invoice->currency);
         $client = $this->service('db')->getExistingModelById('Client', (int) $invoice->client_id, 'Client not found');
-        if (strtoupper((string) $client->currency) !== $currency) {
-            throw new \RuntimeException('The client currency does not match the invoice currency; apply the Liddie payment by hand');
-        }
 
         // Idempotent per (invoice, Liddie payment), not per FOSSBilling transaction: a retry after a
         // crash between the credit and the adapter's bookkeeping arrives without the transaction id
@@ -73,10 +69,15 @@ final class FossInvoiceBilling implements InvoiceBilling
                 throw new InvoiceNotPayable(sprintf('the FOSSBilling invoice is %s, not unpaid', preg_replace('/[^a-z_]/', '', strtolower((string) $invoice->status))));
             }
             if ($verifiedTotal !== null && $verifiedTotal !== $amount) {
-                throw new InvoiceNotPayable(sprintf('the invoice total is now %s, the payment was verified against %s', $amount, $verifiedTotal));
+                throw new InvoiceNotPayable(sprintf('the invoice total changed to %s %s after the payment was verified for %s %s', $amount, self::code($currency), $verifiedTotal, self::code($verifiedCurrency ?? $currency)));
             }
             if ($verifiedCurrency !== null && $verifiedCurrency !== $currency) {
-                throw new InvoiceNotPayable(sprintf('the invoice currency is now %s, the payment was verified against %s', $currency, $verifiedCurrency));
+                throw new InvoiceNotPayable(sprintf('the invoice currency changed to %s after the payment was verified in %s', self::code($currency), self::code($verifiedCurrency)));
+            }
+            // FOSSBilling pays an invoice from the client's credit, which is kept in the client's
+            // currency: with another currency the credit cannot pay it. A person applies it.
+            if (strtoupper((string) $client->currency) !== $currency) {
+                throw new InvoiceNotPayable(sprintf('the client account is in %s but the invoice is in %s, so FOSSBilling cannot pay the invoice from the client credit', self::code(strtoupper((string) $client->currency)), self::code($currency)));
             }
             $transactionId = $this->transaction($invoiceId, $paymentId, $gatewayId, $transactionId, $amount, $currency);
 
@@ -141,6 +142,12 @@ final class FossInvoiceBilling implements InvoiceBilling
         );
 
         return $transactionId;
+    }
+
+    /** A currency code for a note: three letters, or "an unknown currency". */
+    private static function code(string $currency): string
+    {
+        return preg_match('/^[A-Z]{3}$/D', $currency) === 1 ? $currency : 'an unknown currency';
     }
 
     private function invoiceService(): object

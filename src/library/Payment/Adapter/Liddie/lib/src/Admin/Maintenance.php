@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace LiddieFOSSBilling\Admin;
 
 use LiddieFOSSBilling\LiddieGateway;
+use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Log\RedactingLogger;
 
 /**
  * The scheduled safety net (FOSSBilling cron, the liddie:reconcile command and the admin
@@ -36,20 +37,30 @@ final class Maintenance
                 }
             } catch (\Throwable $e) {
                 $failures++;
-                $logger->log('critical', 'A paid Liddie payment could not be applied to its invoice yet; it will be retried', ['invoiceId' => $invoiceId, 'exception' => $e::class]);
+                $reason = self::reason($e);
+                $logger->log('critical', 'A paid Liddie payment could not be applied to its invoice yet; it will be retried: ' . $reason, ['invoiceId' => $invoiceId, 'exception' => $e::class, 'cause' => $e->getPrevious() !== null ? $e->getPrevious()::class : null]);
+                $this->noteFailure($invoiceId, $reason);
             }
         }
+
 
         try {
             $this->gateway->events()->pruneDeliveries();
         } catch (\Throwable $e) {
-            $logger->log('warning', 'Could not prune old Liddie webhook delivery keys; the next run tries again', ['exception' => $e::class]);
+            $logger->log('warning', 'Could not prune old Liddie webhook delivery keys; the next run tries again: ' . self::reason($e), ['exception' => $e::class]);
+        }
+
+        try {
+            // Keeps the checkout's minimum figures fresh, so a payment page rarely reads them itself.
+            $this->gateway->minimums()->refreshIfStale();
+        } catch (\Throwable $e) {
+            $logger->log('warning', 'Could not refresh the Liddie minimum payments; the next run tries again: ' . self::reason($e), ['exception' => $e::class]);
         }
 
         try {
             $report = $this->gateway->core()->reconciler()->run();
         } catch (\Throwable $e) {
-            $logger->log('error', 'Liddie scheduled check failed', ['exception' => $e::class]);
+            $logger->log('error', 'Liddie scheduled check failed: ' . self::reason($e), ['exception' => $e::class, 'cause' => $e->getPrevious() !== null ? $e->getPrevious()::class : null]);
 
             return ['checked' => 0, 'paid' => 0, 'held' => 0, 'failures' => $failures + 1, 'stopped' => 'error', 'completed' => $completed, 'stillDue' => \count($this->gateway->orders()->dueFulfilments())];
         }
@@ -63,5 +74,33 @@ final class Maintenance
             'completed' => $completed,
             'stillDue' => \count($this->gateway->orders()->dueFulfilments()),
         ];
+    }
+
+    /**
+     * The failure in words, with its cause chain, for the log (the core's RedactingLogger
+     * scrubs keys and secrets) and the merchant note. Bounded in length.
+     */
+    private static function reason(\Throwable $e): string
+    {
+        $parts = [];
+        for ($current = $e, $depth = 0; $current !== null && $depth < 3; $current = $current->getPrevious(), ++$depth) {
+            $message = trim(preg_replace('/\s+/', ' ', $current->getMessage()) ?? '');
+            $parts[] = $message === '' ? $current::class : $message;
+        }
+
+        return substr(implode(' (caused by: ', $parts) . str_repeat(')', \count($parts) - 1), 0, 500);
+    }
+
+    /** A merchant note on the invoice, once per distinct reason, so the admin page names it. */
+    private function noteFailure(int $invoiceId, string $reason): void
+    {
+        try {
+            $key = 'liddie:' . $invoiceId . ':apply-failed:' . substr(hash('sha256', $reason), 0, 16);
+            if ($this->gateway->events()->remember($key)) {
+                $this->gateway->orders()->addNote((string) $invoiceId, 'The verified Liddie payment could not be applied to the invoice yet; the scheduled check retries it. Reason: ' . RedactingLogger::scrub($reason));
+            }
+        } catch (\Throwable $e) {
+            $this->gateway->logger()->log('warning', 'Could not record why a Liddie payment was not applied', ['invoiceId' => $invoiceId, 'exception' => $e::class]);
+        }
     }
 }

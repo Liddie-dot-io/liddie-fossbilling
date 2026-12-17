@@ -65,7 +65,9 @@ final class MaintenanceTest extends TestCase
         self::assertSame(1, $healed['completed']);
         self::assertSame(0, $healed['stillDue']);
         self::assertSame(1, $this->h->billing->credits(Fixtures::INVOICE));
-        self::assertStringNotContainsString('simulated FOSSBilling failure', $this->h->log->dump(), 'Only the exception class is logged');
+        self::assertStringContainsString('could not be applied to its invoice yet; it will be retried: simulated FOSSBilling failure', $this->h->log->dump(), 'The reason is logged, not only the exception class');
+        $notes = array_map(static fn (array $r): string => \LiddieFOSSBilling\Db\Row::str($r['note']), $this->h->db->fetchAll('SELECT note FROM liddie_note WHERE invoice_id = 7'));
+        self::assertContains('The verified Liddie payment could not be applied to the invoice yet; the scheduled check retries it. Reason: simulated FOSSBilling failure while applying the payment', $notes, 'The admin page names the reason');
     }
 
     public function testEdgeChallengeStopsTheRunEarlyAndChangesNothing(): void
