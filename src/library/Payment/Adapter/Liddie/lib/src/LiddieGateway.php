@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace LiddieFOSSBilling;
 
 use LiddieFOSSBilling\Billing\InvoiceBilling;
+use LiddieFOSSBilling\Checkout\PaymentReadRecorder;
 use LiddieFOSSBilling\Store\MetaCache;
 use LiddieFOSSBilling\Config\GatewayConfig;
 use LiddieFOSSBilling\Config\GatewaySettingsStore;
@@ -12,6 +13,8 @@ use LiddieFOSSBilling\Config\StoreIdentity;
 use LiddieFOSSBilling\Db\Database;
 use LiddieFOSSBilling\Store\EventStore;
 use LiddieFOSSBilling\Store\InvoiceOrderStore;
+use LiddieFOSSBilling\Vendor\Liddie\Http\CurlTransport;
+use LiddieFOSSBilling\Vendor\Liddie\Http\Transport;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Api\ApiFactory;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Api\LiddieApi;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\PluginCore;
@@ -33,6 +36,7 @@ final class LiddieGateway
     private readonly EventStore $events;
     private readonly StoreIdentity $identity;
     private readonly ApiFactory $apiFactory;
+    private readonly PaymentReadRecorder $readBacks;
     private ?PublishedMinimums $minimums = null;
     /** @var array<string, PluginCore> */
     private array $cores = [];
@@ -47,11 +51,22 @@ final class LiddieGateway
         private readonly Logger $logger,
         private readonly Clock $clock,
         ?ApiFactory $apiFactory = null,
+        ?PaymentReadRecorder $readBacks = null,
     ) {
         $this->orders = new InvoiceOrderStore($db, $billing, $clock, $config->gatewayId);
         $this->events = new EventStore($db, $clock);
         $this->identity = new StoreIdentity($db);
-        $this->apiFactory = $apiFactory ?? new ApiFactory($clock);
+        // The recorder sees what the core reads, so the payment page reuses the core's read.
+        // A caller that brings its own factory wires the recorder into it, else nothing is
+        // recorded and the page reads the payment itself.
+        $this->readBacks = $readBacks ?? new PaymentReadRecorder();
+        $this->apiFactory = $apiFactory ?? new ApiFactory($clock, $this->readBacks->around(static fn (): Transport => new CurlTransport()));
+    }
+
+    /** The payments read back from Liddie during this request (display reuse only). */
+    public function readBacks(): PaymentReadRecorder
+    {
+        return $this->readBacks;
     }
 
     /**
@@ -84,6 +99,12 @@ final class LiddieGateway
     public function api(): LiddieApi
     {
         return $this->apiFactory->create($this->config->toSettings($this->identity->storeId()));
+    }
+
+    /** The Liddie store id of this installation (the binding of every payment it creates). */
+    public function storeId(): string
+    {
+        return $this->identity->storeId();
     }
 
     public function config(): GatewayConfig

@@ -55,6 +55,13 @@ final class TermsAdoptionTest extends TestCase
         }
     }
 
+    /** A payment the adapter cannot find is "Payment not found" (core 91672d7), not the bare "Unknown". */
+    public function testAMissingPaymentIsLabelledPaymentNotFound(): void
+    {
+        self::assertSame(Terms::STATUS_PAYMENT_NOT_FOUND, Text::statusLabel(CustomerStatus::Unknown));
+        self::assertSame('Payment not found', Text::statusLabel(CustomerStatus::Unknown));
+    }
+
     public function testShopperMessagesAreTheCoreOnes(): void
     {
         $messages = Terms::shopperMessages();
@@ -98,6 +105,8 @@ final class TermsAdoptionTest extends TestCase
             '"Crypto"',
             "'Crypto'",
             'Cryptocurrency (Liddie)',
+            // Core 91672d7: the label of a payment that cannot be found is "Payment not found".
+            "self::t('Unknown')",
         ];
         $checked = 0;
         foreach ($this->scannedFiles() as $path) {

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace LiddieFOSSBilling\Tests\Fake;
 
+use LiddieFOSSBilling\Checkout\PaymentReadRecorder;
 use LiddieFOSSBilling\Config\GatewayConfig;
 use LiddieFOSSBilling\Db\PdoDatabase;
 use LiddieFOSSBilling\Db\Schema;
@@ -82,9 +83,11 @@ final class Harness
      */
     public function gateway(array $coins = ['LTC'], array $override = []): LiddieGateway
     {
-        $factory = new ApiFactory($this->clock, fn (): Transport => $this->transport, 5.0, 0);
+        // Wired like production (LiddieGateway's default factory): the recorder wraps the transport.
+        $readBacks = new PaymentReadRecorder();
+        $factory = new ApiFactory($this->clock, $readBacks->around(fn (): Transport => $this->transport), 5.0, 0);
 
-        return new LiddieGateway(GatewayConfig::fromArray(Fixtures::config($coins, $override)), $this->db, $this->billing, $this->log, $this->clock, $factory);
+        return new LiddieGateway(GatewayConfig::fromArray(Fixtures::config($coins, $override)), $this->db, $this->billing, $this->log, $this->clock, $factory, $readBacks);
     }
 
     public function now(): int

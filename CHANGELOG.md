@@ -6,6 +6,30 @@ All notable changes to Liddie for FOSSBilling are documented here. The format fo
 
 ## [Unreleased]
 
+### Changed
+
+- Bundles Liddie plugin core 91672d7. A below-minimum refusal is remembered with
+  `PublishedMinimums::rememberRefusal()`: when Liddie refuses a total as below the minimum
+  but states no usable figure in the invoice currency (for example a figure in another
+  currency), that coin is disabled for that total for 30 minutes, so the payer is told at
+  once instead of after another request. A fresh published list that shows a lower minimum
+  overrides both a stated figure and that mark at once, so a payable invoice is offered
+  again as soon as Liddie lowers a minimum.
+- **Extensions > Liddie** labels a payment that cannot be found "Payment not found" (core
+  term) instead of "Unknown".
+
+### Fixed
+
+- The payer's return from the Liddie checkout reads the payment from Liddie once: the page
+  reuses the core's read-back to state the payment and, for a partial payment, to show what
+  was received and what remains with **Continue to payment** (the link and the invoice
+  binding are checked on that read). Before, a partial payment was read three times per
+  return. One case still reads twice: a single offered coin and nothing received yet, where
+  the payment step checks again that the open payment still matches the invoice.
+- The received and remaining amounts of a partial payment are shown only when both are at
+  most 12 integer digits and 18 decimals, and the remaining amount comes from the core's
+  exact `Decimal::subtract()` (the adapter's own subtraction is removed).
+
 ## [0.2.1] - 2026-12-17
 
 ### Fixed

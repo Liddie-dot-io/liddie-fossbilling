@@ -170,18 +170,46 @@ final class PaymentFlowTest extends TestCase
         self::assertSame(CheckoutView::CHOOSE, $view->kind, 'A failed read never blocks the page');
     }
 
-    public function testAPartialPaymentWhoseReadBackLiesShowsOnlyTheRecordedAmount(): void
+    /** @return iterable<string, array{0: array<string, mixed>}> */
+    public static function lyingPartialReadBacks(): iterable
+    {
+        yield 'another coin, odd amounts' => [['currency' => 'DOGE', 'amountExact' => '-1', 'amount' => 'x', 'amountPaid' => null, 'amountPaidExact' => null]];
+        yield 'requested amount above the display cap (13 integer digits)' => [['amount' => 1, 'amountExact' => '1234567890123.5', 'amountPaid' => 0.3, 'amountPaidExact' => '0.3']];
+        yield 'received amount above the display cap (19 decimals)' => [['amount' => 0.6, 'amountExact' => '0.6', 'amountPaid' => 0.3, 'amountPaidExact' => '0.3000000000000000001']];
+        yield 'received more than requested' => [['amount' => 0.6, 'amountExact' => '0.6', 'amountPaid' => 0.9, 'amountPaidExact' => '0.9']];
+    }
+
+    /**
+     * The payment step reads the payment once (the core's read, reused through the recorder),
+     * so a lie in that one read is what the page sees: it shows only the amount the webhook
+     * recorded, never a wrong or unbounded figure.
+     *
+     * @param array<string, mixed> $lie
+     */
+    #[DataProvider('lyingPartialReadBacks')]
+    public function testAPartialPaymentWhoseReadBackLiesShowsOnlyTheRecordedAmount(array $lie): void
     {
         $gateway = $this->h->gateway(['LTC']);
         $gateway->orders()->attachPayment('7', Fixtures::PAYMENT);
         $gateway->events()->remember('liddie:7:partial:' . Fixtures::PAYMENT . ':0.3');
-        $open = Fixtures::payment('PARTIALLY_PAID', ['amount' => 0.6, 'amountExact' => '0.6', 'amountPaid' => 0.3, 'amountPaidExact' => '0.3']);
-        $lie = Fixtures::payment('PARTIALLY_PAID', ['currency' => 'DOGE', 'amountExact' => '-1', 'amount' => 'x', 'amountPaid' => null, 'amountPaidExact' => null]);
-        $this->h->script([Fixtures::ok($open), Fixtures::ok($lie)]);
+        $this->h->script([Fixtures::ok(Fixtures::payment('PARTIALLY_PAID', $lie))]);
 
         $view = (new CheckoutFlow($gateway))->view(Fixtures::INVOICE, 'LTC', $this->urls);
 
+        self::assertSame(CheckoutView::REDIRECT, $view->kind);
         self::assertSame('Part of your payment was received, but the order total is not covered yet. Return to the payment page to send the remaining amount. Received: 0.3 LTC.', $view->notice);
+        self::assertCount(1, $this->h->transport->requests, 'The page reuses the core\'s read instead of reading the payment again');
+    }
+
+    public function testAPartialFigureAtTheDisplayCapIsShownExactly(): void
+    {
+        $gateway = $this->h->gateway(['LTC']);
+        $gateway->orders()->attachPayment('7', Fixtures::PAYMENT);
+        $this->h->script([Fixtures::ok(Fixtures::payment('PARTIALLY_PAID', ['amount' => 1, 'amountExact' => '999999999999.000000000000000001', 'amountPaid' => 0.5, 'amountPaidExact' => '0.5']))]);
+
+        $view = (new CheckoutFlow($gateway))->view(Fixtures::INVOICE, 'LTC', $this->urls);
+
+        self::assertSame('Part of your payment was received, but the order total is not covered yet. Return to the payment page to send the remaining amount. Received: 0.5 LTC. Remaining: 999999999998.500000000000000001 LTC.', $view->notice, '12 integer digits and 18 decimals, subtracted exactly');
     }
 
     public function testANewPaymentAfterAnExpiredOneTellsThePayerNotToUseTheOldAddress(): void
@@ -409,6 +437,69 @@ final class PaymentFlowTest extends TestCase
         self::assertSame('This amount may be below the minimum for the selected payment method. Choose another payment method or add items to your order.', $view->message, 'No USD figure on a EUR invoice');
         self::assertStringNotContainsString('Payment creation failed', (string) $view->message);
         self::assertSame([], $this->h->billing->applied);
+    }
+
+    /**
+     * Core 91672d7 rememberRefusal(): a coded refusal whose figure is unusable (here in another
+     * currency) marks the total of that coin as refused, so the next payer is refused locally
+     * without a request. With learn() alone nothing was kept and every reload asked Liddie again.
+     */
+    public function testACodedRefusalWithoutAUsableFigureRefusesThatTotalLocallyFromThenOn(): void
+    {
+        $this->h->billing->add(8, '20.00', 'EUR');
+        $this->h->script([
+            ScriptedTransport::json(400, ['ok' => false, 'error' => ['code' => 'AMOUNT_BELOW_MINIMUM', 'message' => 'Minimum amount for BTC is 21.00 GBP', 'currency' => 'BTC', 'minimumAmount' => 21, 'minimumCurrency' => 'GBP', 'minimumUsd' => 25]]),
+        ]);
+
+        $view = (new CheckoutFlow($this->h->gateway(['BTC', 'LTC'])))->view(8, 'BTC', $this->urls);
+
+        self::assertSame(CheckoutView::REFUSED, $view->kind);
+        self::assertSame('This amount is below the minimum for the selected payment method. Choose another payment method or add items to your order.', $view->message, 'The GBP figure is never quoted');
+        self::assertSame(['BTC'], $view->blocked);
+
+        $before = \count($this->h->transport->requests);
+        $again = (new CheckoutFlow($this->h->gateway(['BTC', 'LTC'])))->view(8, 'BTC', $this->urls);
+        self::assertSame(CheckoutView::REFUSED, $again->kind);
+        self::assertSame(PaymentCreationFailed::BELOW_MINIMUM, $again->reason);
+        self::assertSame($before, \count($this->h->transport->requests), 'Refused locally: no second payment request');
+        $picker = (new CheckoutFlow($this->h->gateway(['BTC', 'LTC'])))->view(8, null, $this->urls);
+        self::assertSame(['BTC'], $picker->blocked, 'The picker disables the refused coin before the click');
+        self::assertFalse($picker->minimums['LTC']->isDisabled(), 'The marker covers only the refused coin');
+    }
+
+    /** @return iterable<string, array{0: array<string, mixed>}> */
+    public static function refusalsALowerListOverrides(): iterable
+    {
+        yield 'stated figure (23.00 EUR at 25 USD)' => [['code' => 'AMOUNT_BELOW_MINIMUM', 'message' => 'Minimum amount for BTC is 23.00 EUR', 'currency' => 'BTC', 'minimumAmount' => 23, 'minimumCurrency' => 'EUR', 'minimumUsd' => 25]];
+        yield 'refusal marker (figure in another currency)' => [['code' => 'AMOUNT_BELOW_MINIMUM', 'message' => 'Minimum amount for BTC is 21.00 GBP', 'currency' => 'BTC', 'minimumAmount' => 21, 'minimumCurrency' => 'GBP', 'minimumUsd' => 25]];
+    }
+
+    /**
+     * The payment page refuses locally (isDisabled()) only while no payment is attached. Once
+     * Liddie lowers the minimum, the fresh list must win at once over what the refusal taught:
+     * the payable invoice is offered again and its payment is requested.
+     *
+     * @param array<string, mixed> $error
+     */
+    #[DataProvider('refusalsALowerListOverrides')]
+    public function testAFreshLowerListNoLongerRefusesAPayableInvoice(array $error): void
+    {
+        $this->h->billing->add(8, '20.00', 'EUR');
+        $this->h->script([ScriptedTransport::json(400, ['ok' => false, 'error' => $error])]);
+        $first = (new CheckoutFlow($this->h->gateway(['BTC', 'LTC'])))->view(8, 'BTC', $this->urls);
+        self::assertSame(CheckoutView::REFUSED, $first->kind);
+        $stillRefused = (new CheckoutFlow($this->h->gateway(['BTC', 'LTC'])))->view(8, 'BTC', $this->urls);
+        self::assertSame(CheckoutView::REFUSED, $stillRefused->kind, 'Refused locally while the list still says 25 USD');
+
+        // Liddie lowers the BTC minimum to 10 USD: 20.00 EUR meets it at any rate in the band.
+        $this->h->seedMinimums(['BTC' => '10', 'LTC' => '5']);
+        $this->h->script([Fixtures::ok(Fixtures::payment('WAITING', ['paymentId' => Fixtures::PAYMENT, 'currency' => 'BTC', 'amountPaid' => 0, 'amountPaidExact' => '0']), 201)]);
+
+        $view = (new CheckoutFlow($this->h->gateway(['BTC', 'LTC'])))->view(8, 'BTC', $this->urls);
+
+        self::assertSame(CheckoutView::REDIRECT, $view->kind, 'The payable invoice is no longer refused');
+        self::assertSame([], $view->blocked);
+        self::assertSame('POST', $this->h->transport->requests[0]['method'] ?? null, 'The payment is requested from Liddie');
     }
 
     public function testEdgeChallengeOnCreationIsATemporaryMessageWithoutInternals(): void
@@ -845,6 +936,77 @@ final class PaymentFlowTest extends TestCase
         self::assertSame(CheckoutView::STATUS, $view->kind);
         self::assertSame('Thank you. Your payment was received and your order is confirmed.', $view->message);
         self::assertSame(1, $this->h->billing->credits(Fixtures::INVOICE));
+    }
+
+    /** @return iterable<string, array{0: list<string>}> */
+    public static function offeredCoins(): iterable
+    {
+        yield 'several coins' => [['DOGE', 'LTC', 'BTC']];
+        yield 'one coin' => [['LTC']];
+    }
+
+    /**
+     * One return is one Liddie read: the page continues the partial payment from the read the
+     * core made, instead of reading it again (openPayment, the payment creator, partialNotice).
+     *
+     * @param list<string> $coins
+     */
+    #[DataProvider('offeredCoins')]
+    public function testBackFromAPartialPaymentReadsThePaymentOnce(array $coins): void
+    {
+        $gateway = $this->h->gateway($coins);
+        $gateway->orders()->attachPayment('7', Fixtures::PAYMENT);
+        $this->scriptRepeated(Fixtures::payment('PARTIALLY_PAID', ['amount' => 0.6, 'amountExact' => '0.6', 'amountPaid' => 0.2, 'amountPaidExact' => '0.2']));
+
+        $view = (new CheckoutFlow($gateway))->view(Fixtures::INVOICE, null, $this->urls, null, true, true);
+
+        self::assertSame(CheckoutView::REDIRECT, $view->kind);
+        self::assertTrue($view->resumed);
+        self::assertSame('https://sandbox.liddie.io/invoice/abc123', $view->checkoutUrl);
+        self::assertSame('Part of your payment was received, but the order total is not covered yet. Return to the payment page to send the remaining amount. Received: 0.2 LTC. Remaining: 0.4 LTC.', $view->notice);
+        self::assertCount(1, $this->h->transport->requests, 'One return, one Liddie read');
+        $this->noPaymentWasCreatedOrCancelled();
+    }
+
+    public function testBackFromAnExpiredPaymentReadsThePaymentOnce(): void
+    {
+        $gateway = $this->h->gateway(['DOGE', 'LTC']);
+        $gateway->orders()->attachPayment('7', Fixtures::PAYMENT);
+        $this->scriptRepeated(Fixtures::payment('EXPIRED', ['amountPaid' => 0, 'amountPaidExact' => '0']));
+
+        $view = (new CheckoutFlow($gateway))->view(Fixtures::INVOICE, null, $this->urls, null, true, true);
+
+        self::assertSame(CheckoutView::CHOOSE, $view->kind);
+        self::assertCount(1, $this->h->transport->requests, 'One return, one Liddie read');
+    }
+
+    /** @return iterable<string, array{0: array<string, mixed>}> */
+    public static function oddPartialReadBacks(): iterable
+    {
+        yield 'no checkout link' => [['invoiceUrl' => null]];
+        yield 'a checkout link on another host' => [['invoiceUrl' => 'https://evil.example/invoice/abc123']];
+        yield 'a coin the merchant does not offer' => [['currency' => 'ETH']];
+        yield 'bound to another invoice' => [['merchantOrderId' => 'fb-8', 'fiatAmount' => 12.5]];
+    }
+
+    /**
+     * A read the shortcut cannot trust sends the page down the regular path (the picker, or
+     * the payment creator, which reads the payment itself): never a redirect built from it.
+     *
+     * @param array<string, mixed> $odd
+     */
+    #[DataProvider('oddPartialReadBacks')]
+    public function testBackFromAPartialPaymentWithAnOddReadNeverRedirectsFromIt(array $odd): void
+    {
+        $gateway = $this->h->gateway(['DOGE', 'LTC']);
+        $gateway->orders()->attachPayment('7', Fixtures::PAYMENT);
+        $this->scriptRepeated(Fixtures::payment('PARTIALLY_PAID', ['amount' => 0.6, 'amountExact' => '0.6', 'amountPaid' => 0.2, 'amountPaidExact' => '0.2'] + $odd));
+
+        $view = (new CheckoutFlow($gateway))->view(Fixtures::INVOICE, null, $this->urls, null, true, true);
+
+        self::assertNotSame(CheckoutView::REDIRECT, $view->kind, 'No redirect from a read that is not a usable partial payment');
+        self::assertNull($view->checkoutUrl);
+        $this->noPaymentWasCreatedOrCancelled();
     }
 
     public function testRepeatedReturnsToThePaymentPageReadBackOnceAndStillStateTheRecordedPayment(): void

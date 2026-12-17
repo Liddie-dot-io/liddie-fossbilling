@@ -19,6 +19,7 @@ use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Domain\Order;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Domain\Outcome;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Service\MinimumHint;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Service\PaymentCreationFailed;
+use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Service\PaymentBinding;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Service\PaymentCreator;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Support\Decimal;
 
@@ -46,14 +47,16 @@ use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Support\Decimal;
  *   the open payment. A plain GET (a prefetcher, a forwarded link) never cancels anything.
  * - The payer coming back from the Liddie checkout lands on this page (returnUrl(), marker
  *   liddie_return=1), not on the bare invoice: the payment is read back once per cooldown,
- *   then the page states the payment state with the core sentence. A partial payment
+ *   then the page states the payment state with the core sentence, from that one read (the
+ *   PaymentReadRecorder keeps what the core read, so the page never reads it again). A partial payment
  *   continues with what was received and what remains; an expired or cancelled one says
  *   so above the picker (or above a link to pay again), and never starts a payment by itself.
  *   Pending, underpaid or in-review payments show their sentence and no payment step.
  * - The plain link after an expired or cancelled payment shows that sentence above the picker.
  * - A refusal is shown as a clear, safe message; a below-minimum refusal quotes the minimum
  *   Liddie stated in the invoice currency (never a USD figure on a EUR invoice), teaches the
- *   prefetch, and leaves the other coins to pick. A refusal caused by the store's setup
+ *   prefetch (rememberRefusal(): the figure, or a short mark on that total when no usable
+ *   figure came back; a fresh lower list overrides both), and leaves the other coins to pick. A refusal caused by the store's setup
  *   (display currency, key) is also recorded for the admin page.
  */
 final class CheckoutFlow
@@ -81,7 +84,10 @@ final class CheckoutFlow
     /** Query marker of the return from the Liddie checkout (returnUrl()). */
     public const RETURN_MARKER = 'liddie_return';
 
-    /** @var array<string, array<string, mixed>> Payments read back during this request (display reuse only). */
+    /** A partial-payment figure (display only): at most 12 integer digits and 18 decimals, as OpenCart's PaymentFigures. */
+    private const FIGURE = '/^\d{1,12}(\.\d{1,18})?$/D';
+
+    /** @var array<array-key, array<array-key, mixed>> Payments read back during this request (display reuse only). */
     private array $read = [];
 
     public function __construct(private readonly LiddieGateway $gateway)
@@ -95,6 +101,8 @@ final class CheckoutFlow
      */
     public function view(int $invoiceId, ?string $requestedCoin, CheckoutUrls $urls, ?string $switchToken = null, bool $acceptNewPayments = true, bool $returned = false): CheckoutView
     {
+        // Only reads of this request are reused (a gateway may outlive one page in a long process).
+        $this->gateway->readBacks()->reset();
         $invoice = $this->gateway->billing()->invoice($invoiceId);
         if ($invoice === null) {
             return self::refused(PaymentCreationFailed::ORDER_NOT_FOUND, Text::forCreationFailure(new PaymentCreationFailed(PaymentCreationFailed::ORDER_NOT_FOUND, 'not found')));
@@ -137,6 +145,13 @@ final class CheckoutFlow
                 break;
             case CustomerStatus::AwaitingPayment:
                 $stateNotice = Text::forStatus($returnedStatus);
+                break;
+            case CustomerStatus::PartiallyPaid:
+                // Continue the payment from the core's own read: no second Liddie read.
+                $continued = $this->continueReturnedPartialPayment($invoiceId, $order, $coins);
+                if ($continued !== null) {
+                    return $continued;
+                }
                 break;
             default:
                 break;
@@ -262,10 +277,65 @@ final class CheckoutFlow
         if (!$orders->claimReturnCheck($invoiceId, IpnProcessor::RETURN_COOLDOWN_SECONDS)) {
             return $this->localStatus($invoiceId, $order);
         }
+        // The recorder keeps what the core reads here, so the page states this very payment
+        // without reading it again (one return, one Liddie read).
         $status = $this->gateway->core()->returnHandler()->handle((string) $invoiceId);
         $this->gateway->logger()->log('info', 'Return page: the payer came back from the Liddie checkout; payment read back', ['invoiceId' => $invoiceId, 'status' => $status->value]);
 
         return $status;
+    }
+
+    /**
+     * Back from the Liddie checkout with part of the amount received: continue that payment
+     * from the read the core just made (the recorder), with what was received and what
+     * remains, without reading it again and without starting or cancelling anything. Null
+     * when that read is missing or odd (another id, another status, a coin not offered, no
+     * usable checkout link): the page then takes the regular path.
+     *
+     * The core reports a PARTIALLY_PAID payment that does not match the invoice as under
+     * review; the binding is still checked again here with the core's PaymentBinding.
+     *
+     * @param list<string> $coins
+     */
+    private function continueReturnedPartialPayment(int $invoiceId, ?Order $order, array $coins): ?CheckoutView
+    {
+        $latest = $order?->latestPaymentId();
+        $payment = $latest === null ? null : $this->gateway->readBacks()->payment($latest);
+        if ($order === null || $latest === null || $payment === null || ($payment['status'] ?? null) !== 'PARTIALLY_PAID') {
+            return null;
+        }
+        // Checked again here with the core's own rule rather than inferred from the status.
+        if (PaymentBinding::mismatch($order, $latest, self::stringKeyed($payment), $this->gateway->storeId()) !== null) {
+            return null;
+        }
+        $coin = \is_string($payment['currency'] ?? null) && CoinCatalogue::isKnown($payment['currency']) ? $payment['currency'] : null;
+        if ($coin === null || ($coins !== [] && !\in_array($coin, $coins, true))) {
+            return null;
+        }
+        try {
+            $url = $this->gateway->api()->checkoutUrl($payment['invoiceUrl'] ?? null);
+        } catch (ApiFailure) {
+            return null;
+        }
+        if ($url === null) {
+            return null;
+        }
+        $this->read[$latest] = $payment;
+        $used = \in_array($coin, $coins, true) ? $coin : null;
+
+        return new CheckoutView(CheckoutView::REDIRECT, $coins, $used, null, null, $url, true, null, null, null, [], $this->partialNotice($invoiceId, $latest, $used));
+    }
+
+    /**
+     * A payment of this invoice: read once per request, from the core's read when it made
+     * one (the recorder), else from Liddie.
+     *
+     * @return array<array-key, mixed>
+     * @throws ApiFailure
+     */
+    private function payment(string $paymentId): array
+    {
+        return $this->read[$paymentId] ??= $this->gateway->readBacks()->payment($paymentId) ?? $this->gateway->api()->getPayment($paymentId);
     }
 
     /** The state of the latest payment from what the adapter recorded (no Liddie request). */
@@ -367,7 +437,9 @@ final class CheckoutFlow
         if ($reason === PaymentCreationFailed::BELOW_MINIMUM) {
             // Liddie's own figure in the invoice currency teaches the prefetch: the exact
             // minimum of this coin, and the rate that converts every other published minimum.
-            $this->gateway->minimums()->learn($e, $selected);
+            // rememberRefusal() also marks the total as refused when no usable figure could be
+            // kept; a fresh list that shows a lower minimum overrides both.
+            $this->gateway->minimums()->rememberRefusal($e, $selected, $invoice->currency, $invoice->total);
             $minimums = $this->minimumHints($coins, $invoice);
             if ($enforce) {
                 $blocked = array_values(array_unique([...$blocked, ...array_filter($coins, static fn (string $c): bool => $minimums[$c]->isDisabled())]));
@@ -420,12 +492,13 @@ final class CheckoutFlow
         $received = null;
         $due = null;
         try {
-            $payment = $this->read[$paymentId] ??= $this->gateway->api()->getPayment($paymentId);
-            $amount = Decimal::field($payment, 'amount');
-            $paid = Decimal::field($payment, 'amountPaid');
-            if (($payment['currency'] ?? null) === $coin && $amount !== null && $paid !== null && Decimal::isPositive($paid) && Decimal::compare($amount, $paid) > 0) {
+            $payment = $this->payment($paymentId);
+            $amount = self::figure(Decimal::field($payment, 'amount'));
+            $paid = self::figure(Decimal::field($payment, 'amountPaid'));
+            $remaining = $amount !== null && $paid !== null && Decimal::isPositive($paid) && Decimal::compare($amount, $paid) > 0 ? Decimal::subtract($amount, $paid) : null;
+            if (($payment['currency'] ?? null) === $coin && $remaining !== null) {
                 $received = $paid;
-                $due = self::subtract($amount, $paid);
+                $due = $remaining;
             }
         } catch (ApiFailure $e) {
             $this->gateway->logger()->log('info', 'Checkout: could not read the partial payment back; showing the amount recorded', ['invoiceId' => $invoiceId, 'kind' => $e->kind->value]);
@@ -433,9 +506,9 @@ final class CheckoutFlow
         if ($received === null) {
             $prefix = 'liddie:' . $invoiceId . ':partial:' . $paymentId . ':';
             foreach ($this->gateway->events()->keysForInvoice($invoiceId) as $key) {
-                $amount = str_starts_with($key, $prefix) ? substr($key, \strlen($prefix)) : '';
-                if (Decimal::isPlainDecimal($amount) && Decimal::isPositive($amount) && ($received === null || Decimal::compare($amount, $received) > 0)) {
-                    $received = Decimal::normalize($amount);
+                $amount = self::figure(str_starts_with($key, $prefix) ? substr($key, \strlen($prefix)) : '');
+                if ($amount !== null && Decimal::isPositive($amount) && ($received === null || Decimal::compare($amount, $received) > 0)) {
+                    $received = $amount;
                 }
             }
         }
@@ -456,7 +529,7 @@ final class CheckoutFlow
             return null;
         }
         try {
-            $payment = $this->read[$paymentId] ??= $this->gateway->api()->getPayment($paymentId);
+            $payment = $this->payment($paymentId);
         } catch (ApiFailure $e) {
             $this->gateway->logger()->log('info', 'Checkout: could not read the open payment back; showing the picker', ['invoiceId' => $invoiceId, 'kind' => $e->kind->value]);
 
@@ -474,24 +547,27 @@ final class CheckoutFlow
         return \in_array($status, self::FUNDED_OPEN, true) ? ['currency' => $currency, 'funded' => true] : null;
     }
 
-    /** $a - $b for plain decimals with $a > $b, exact. */
-    private static function subtract(string $a, string $b): string
+    /**
+     * @param array<array-key, mixed> $payment
+     * @return array<string, mixed>
+     */
+    private static function stringKeyed(array $payment): array
     {
-        [$ai, $af] = array_pad(explode('.', Decimal::normalize($a), 2), 2, '');
-        [$bi, $bf] = array_pad(explode('.', Decimal::normalize($b), 2), 2, '');
-        $scale = max(\strlen($af), \strlen($bf));
-        $x = ltrim($ai . str_pad($af, $scale, '0'), '0');
-        $y = str_pad(ltrim($bi . str_pad($bf, $scale, '0'), '0'), \strlen($x), '0', STR_PAD_LEFT);
-        $result = '';
-        $borrow = 0;
-        for ($i = \strlen($x) - 1; $i >= 0; $i--) {
-            $digit = (int) $x[$i] - (int) $y[$i] - $borrow;
-            $borrow = $digit < 0 ? 1 : 0;
-            $result = (string) ($digit + 10 * $borrow) . $result;
+        $out = [];
+        foreach ($payment as $key => $value) {
+            $out[(string) $key] = $value;
         }
-        $result = str_pad($result, $scale + 1, '0', STR_PAD_LEFT);
 
-        return Decimal::normalize($scale > 0 ? substr($result, 0, -$scale) . '.' . substr($result, -$scale) : $result);
+        return $out;
+    }
+
+    /**
+     * A partial-payment figure within the display cap, normalized; null for anything else (an
+     * absurdly long or malformed amount shows no figure rather than a wrong one).
+     */
+    private static function figure(?string $value): ?string
+    {
+        return $value !== null && preg_match(self::FIGURE, $value) === 1 ? Decimal::normalize($value) : null;
     }
 
     /**
@@ -535,7 +611,7 @@ final class CheckoutFlow
         if ($order === null || $latest === null || !$order->state->canBecomePaid()) {
             return null;
         }
-        $payment = $this->read[$latest] ??= $this->gateway->api()->getPayment($latest);
+        $payment = $this->payment($latest);
         $status = \is_string($payment['status'] ?? null) ? $payment['status'] : '';
         $currency = \is_string($payment['currency'] ?? null) && preg_match('/^[A-Z0-9_]{2,20}$/D', $payment['currency']) === 1 ? $payment['currency'] : null;
         if ($currency === null || $currency === $coin || !\in_array($status, self::UNFUNDED, true)) {

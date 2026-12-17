@@ -161,7 +161,7 @@ final class Text
             CustomerStatus::UnderReview => self::t('Under review'),
             CustomerStatus::Expired => self::t('Expired'),
             CustomerStatus::Cancelled => self::t('Cancelled'),
-            CustomerStatus::Unknown => self::t('Unknown'),
+            CustomerStatus::Unknown => self::t('Payment not found'),
         };
     }
 
