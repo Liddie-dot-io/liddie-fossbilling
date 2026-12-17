@@ -291,7 +291,13 @@ final class PaymentCreator
 
     private function creationFailure(?LiddieApi $api, Order $order, Settings $settings, ApiFailure $e): PaymentCreationFailed
     {
-        $this->logger->log($e->kind->isRetryable() ? 'warning' : 'error', 'Could not start the Liddie payment: ' . $e->getMessage(), [
+        // A coded minimum refusal is an expected answer to a small basket, not a fault.
+        $level = match (true) {
+            self::isCodedMinimum($e) => 'info',
+            $e->kind->isRetryable() => 'warning',
+            default => 'error',
+        };
+        $this->logger->log($level, 'Could not start the Liddie payment: ' . $e->getMessage(), [
             'orderId' => $order->id,
             'kind' => $e->kind->value,
             'httpStatus' => $e->httpStatus,
@@ -312,20 +318,58 @@ final class PaymentCreator
         return new PaymentCreationFailed($reason, 'The Liddie payment could not be started', $e);
     }
 
+    private static function isCodedMinimum(ApiFailure $e): bool
+    {
+        return $e->kind === ApiFailureKind::InvalidRequest && $e->errorCode !== null && preg_match(self::MINIMUM_CODE, strtoupper($e->errorCode)) === 1;
+    }
+
+    /** Largest minimum figure accepted from an error body; anything above is a lie. */
+    private const MAX_MINIMUM = '1000000';
+
+    /**
+     * A positive amount from an untrusted error field (JSON number or plain decimal string,
+     * below MAX_MINIMUM), or null for anything else (negative, NaN, exponent, array, ...).
+     */
+    private static function minimumField(mixed $value): ?string
+    {
+        $decimal = \is_string($value) ? (Decimal::isPlainDecimal($value) ? Decimal::normalize($value) : null) : Decimal::fromJsonNumber($value);
+        if ($decimal === null || !Decimal::isPositive($decimal) || Decimal::compare($decimal, self::MAX_MINIMUM) >= 0) {
+            return null;
+        }
+
+        return $decimal;
+    }
+
     /**
      * Was the refusal caused by a total under the minimum? Yes when the API says so with an
      * error code; for a code-less 400 only when the published minimum corroborates it. The
      * error text is never read. Any doubt returns null (a generic refusal).
+     *
+     * A coded refusal carries the figures (minimumAmount in minimumCurrency, and minimumUsd).
+     * They are used only after validation: the amount must be a sane positive decimal and its
+     * currency must be the order currency (a figure in another currency is dropped). With
+     * usable figures no extra request is made; without them the published list is read.
      */
     private function belowMinimum(?LiddieApi $api, Order $order, Settings $settings, ApiFailure $e): ?PaymentCreationFailed
     {
-        $coded = $e->errorCode !== null && preg_match(self::MINIMUM_CODE, strtoupper($e->errorCode)) === 1;
+        $coded = self::isCodedMinimum($e);
         if (!$coded && ($e->errorCode !== null || $e->httpStatus !== 400)) {
             return null;
         }
         $minimum = null;
+        $minimumAmount = null;
+        $minimumCurrency = null;
+        if ($coded) {
+            $minimum = self::minimumField($e->errorDetails['minimumUsd'] ?? null);
+            $statedCurrency = $e->errorDetails['minimumCurrency'] ?? null;
+            $stated = self::minimumField($e->errorDetails['minimumAmount'] ?? null);
+            if ($stated !== null && \is_string($statedCurrency) && strtoupper($statedCurrency) === $order->currencyCode() && \in_array($order->currencyCode(), self::SUPPORTED_FIAT, true)) {
+                $minimumAmount = $stated;
+                $minimumCurrency = $order->currencyCode();
+            }
+        }
         $certain = $coded;
-        if ($api !== null) {
+        if ($api !== null && $minimumAmount === null && $minimum === null) {
             try {
                 $check = $this->minimums->checkWith($api, $settings->payCurrency, $order->currencyCode(), $order->amount);
                 $minimum = $check->minimumUsd;
@@ -350,9 +394,11 @@ final class PaymentCreator
             'orderId' => $order->id,
             'payCurrency' => $settings->payCurrency,
             'minimumUsd' => $minimum,
+            'minimumAmount' => $minimumAmount,
+            'minimumCurrency' => $minimumCurrency,
             'certain' => $certain,
         ]);
 
-        return new PaymentCreationFailed(PaymentCreationFailed::BELOW_MINIMUM, 'The order total is below the minimum for the payment method', $e, $minimum, $certain);
+        return new PaymentCreationFailed(PaymentCreationFailed::BELOW_MINIMUM, 'The order total is below the minimum for the payment method', $e, $minimum, $certain, $minimumAmount, $minimumCurrency);
     }
 }

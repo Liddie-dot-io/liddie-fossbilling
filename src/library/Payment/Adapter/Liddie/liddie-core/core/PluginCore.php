@@ -6,8 +6,10 @@ namespace LiddieFOSSBilling\Vendor\Liddie\PluginCore;
 
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Api\ApiFactory;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Api\LiddieApi;
+use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Domain\Environment;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Domain\Settings;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Log\RedactingLogger;
+use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Port\Cache;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Port\Clock;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Port\Logger;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Port\OrderStore;
@@ -17,10 +19,12 @@ use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Service\ConnectionTester;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Service\MinimumAmountChecker;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Service\OrderSynchronizer;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Service\PaymentCreator;
+use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Service\PublishedMinimums;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Service\Reconciler;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Service\ReturnHandler;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Service\SettlementApplier;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Service\WebhookHandler;
+use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Support\InMemoryCache;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Support\SystemClock;
 
 /**
@@ -32,7 +36,7 @@ use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Support\SystemClock;
  */
 final class PluginCore
 {
-    public const VERSION = '0.1.0';
+    public const VERSION = '0.3.0';
 
     /** @var \Closure(Settings): LiddieApi */
     private readonly \Closure $apiFor;
@@ -76,6 +80,27 @@ final class PluginCore
     public function minimumChecker(): MinimumAmountChecker
     {
         return new MinimumAmountChecker($this->settings, $this->apiFor, $this->logger);
+    }
+
+    /**
+     * The checkout prefetch of the published minimums (see PublishedMinimums). Pass the
+     * platform cache so one read serves every checkout for a few minutes; without one, the
+     * list is read at most once per request. The environment and store id come from the
+     * saved settings (sandbox and an empty store id before the plugin is configured).
+     */
+    public function publishedMinimums(?Cache $cache = null, float $timeoutSeconds = PublishedMinimums::DEFAULT_TIMEOUT_SECONDS): PublishedMinimums
+    {
+        $settings = $this->settings->load();
+
+        return new PublishedMinimums(
+            $this->apiFactory->transport(),
+            $cache ?? new InMemoryCache(),
+            $this->clock,
+            $this->logger,
+            $settings->environment ?? Environment::Sandbox,
+            $settings->storeId ?? '',
+            $timeoutSeconds,
+        );
     }
 
     public function webhookHandler(): WebhookHandler

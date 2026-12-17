@@ -43,11 +43,20 @@ final class PaymentBinding
         }
         $fiatCurrency = $payment['fiatCurrency'] ?? null;
         if (!\is_string($fiatCurrency) || strtoupper($fiatCurrency) !== $order->currencyCode()) {
-            return 'the payment fiat currency does not match the order currency';
+            // The figures let the merchant act without opening the dashboard. The read-back
+            // currency is shown only when it is a plain ISO code (notes reach admin screens).
+            $stated = \is_string($fiatCurrency) && preg_match('/^[A-Za-z]{3}$/D', $fiatCurrency) === 1 ? strtoupper($fiatCurrency) : 'unreadable';
+
+            return sprintf('the payment fiat currency (%s) does not match the order currency (%s)', $stated, $order->currencyCode());
         }
         $fiatAmount = Decimal::fromJsonNumber($payment['fiatAmount'] ?? null);
         if ($fiatAmount === null || !Decimal::equals($fiatAmount, $order->amount)) {
-            return 'the payment fiat amount does not match the order total';
+            return sprintf(
+                'the payment fiat amount (%s) does not match the order total (%s %s)',
+                $fiatAmount === null ? 'unreadable' : $fiatAmount . ' ' . $order->currencyCode(),
+                $order->amount,
+                $order->currencyCode(),
+            );
         }
 
         return null;

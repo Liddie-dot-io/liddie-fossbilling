@@ -57,6 +57,12 @@ final class ApiFactory
         return new SdkLiddieApi($client, $transport, $this->clock, $environment, $this->timeoutSeconds);
     }
 
+    /** A fresh transport for an unauthenticated public read (the published minimums). */
+    public function transport(): Transport
+    {
+        return ($this->transportFactory)();
+    }
+
     /**
      * @throws ApiFailure
      */

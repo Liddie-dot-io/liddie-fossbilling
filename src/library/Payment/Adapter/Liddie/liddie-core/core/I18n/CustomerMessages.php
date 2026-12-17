@@ -24,7 +24,12 @@ final class CustomerMessages
     public const UNSUPPORTED_CURRENCY = 'This payment method does not support the currency of this order.';
     public const INVALID_AMOUNT = 'This order total cannot be paid with this payment method.';
     public const BELOW_MINIMUM = 'This amount is below the minimum for the selected payment method. Choose another payment method or add items to your order.';
-    /** %s is the minimum in USD, formatted by the adapter. */
+    /**
+     * %1$s is the minimum with two decimals, %2$s its ISO currency (the order currency when
+     * Liddie stated it, see PaymentCreationFailed::minimumFigure()). Preferred over the USD-only text.
+     */
+    public const BELOW_MINIMUM_WITH_FIGURE = 'This amount is below the minimum for the selected payment method (minimum %1$s %2$s). Choose another payment method or add items to your order.';
+    /** %s is the minimum in USD, formatted by the adapter. Kept for adapters not yet on BELOW_MINIMUM_WITH_FIGURE. */
     public const BELOW_MINIMUM_WITH_AMOUNT = 'This amount is below the minimum for the selected payment method (%s USD). Choose another payment method or add items to your order.';
     /** A code-less refusal that only probably means the minimum (EUR total inside the rate band). */
     public const POSSIBLY_BELOW_MINIMUM = 'This amount may be below the minimum for the selected payment method. Choose another payment method or add items to your order.';
@@ -36,6 +41,8 @@ final class CustomerMessages
 
     public const STATUS_PAID = 'Thank you. Your payment was received and your order is confirmed.';
     public const STATUS_PROCESSING = 'Your payment is being confirmed on the network. This page will update when it is complete.';
+    public const STATUS_AWAITING_PAYMENT = 'We have not received your payment yet. If you already sent it, this page will update when it arrives; otherwise return to the payment page to complete it.';
+    public const STATUS_PARTIALLY_PAID = 'Part of your payment was received, but the order total is not covered yet. Return to the payment page to send the remaining amount.';
     public const STATUS_UNDERPAID = 'Your payment was received but it is less than the order total. The store will contact you.';
     public const STATUS_UNDER_REVIEW = 'Your payment was received and is being reviewed by the store.';
     public const STATUS_EXPIRED = 'The payment expired before it was completed. You can pay the order again.';
@@ -62,6 +69,8 @@ final class CustomerMessages
         return match ($status) {
             CustomerStatus::Paid => self::STATUS_PAID,
             CustomerStatus::Processing => self::STATUS_PROCESSING,
+            CustomerStatus::AwaitingPayment => self::STATUS_AWAITING_PAYMENT,
+            CustomerStatus::PartiallyPaid => self::STATUS_PARTIALLY_PAID,
             CustomerStatus::Underpaid => self::STATUS_UNDERPAID,
             CustomerStatus::UnderReview => self::STATUS_UNDER_REVIEW,
             CustomerStatus::Expired => self::STATUS_EXPIRED,

@@ -1,0 +1,252 @@
+<?php
+
+declare(strict_types=1);
+
+namespace LiddieFOSSBilling\Vendor\Liddie\PluginCore\I18n;
+
+use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Domain\CustomerStatus;
+use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Support\Decimal;
+
+/**
+ * The ONE term table of the Liddie store plugins: every word a plugin shows for a Liddie
+ * concept is defined here, once, in English. The four adapters keep their own translation
+ * mechanism (gettext, PrestaShop/OpenCart language files, FOSSBilling __trans) but take
+ * the English source string from this class, and their tests assert that the literal
+ * msgid in their source equals the value returned here, so no plugin can drift to its own
+ * wording ("Crypto payment", "Tether USD on Polygon", "Below the minimum").
+ *
+ * Coin and network names follow the Liddie currency registry (the public currency list of
+ * the API, `GET /api/v1/currencies` and `GET /api/v1/min-orders`), in one format for every
+ * currency: "SYMBOL (Network)", for example "BTC (Bitcoin)", "ETH (Base)", "USDT (Tron)".
+ *
+ * Shopper messages stay in CustomerMessages (their msgids are already shipped); this table
+ * points at them instead of repeating them, so each sentence still exists exactly once.
+ */
+final class Terms
+{
+    /**
+     * Default payment method title at checkout. The Liddie marketing site calls the payer's
+     * action "Pay with crypto" (its English pages use no other wording) and the API docs name
+     * no checkout title, so all four plugins default to this.
+     */
+    public const PAYMENT_METHOD_TITLE = 'Pay with crypto';
+
+    /** Default payment method description shown under the title at checkout. */
+    public const PAYMENT_METHOD_DESCRIPTION = 'Pay with Bitcoin, Ethereum, USDT, USDC and other crypto from your own wallet. You choose the coin and network before you pay.';
+
+    /** The payment method's name in admin screens, order lists and order notes. */
+    public const PAYMENT_METHOD_NAME = 'Liddie';
+
+    /** Label of the coin selector at checkout. */
+    public const CHOOSE_COIN = 'Choose a coin';
+
+    /**
+     * Minimum order line under a coin: %1$s is the amount (see minimumLine() for the
+     * decimals), %2$s the ISO 4217 code. Example: "Minimum 23.00 EUR".
+     */
+    public const MINIMUM_LINE = 'Minimum %1$s %2$s';
+
+    /** A coin that cannot be chosen right now (not enabled, no wallet, or no minimum known and refused). */
+    public const COIN_UNAVAILABLE = 'Unavailable';
+
+    /** Short order status words (admin order lists, order notes, the return page heading). */
+    public const STATUS_PAID = 'Paid';
+    public const STATUS_PARTIALLY_PAID = 'Partially paid';
+    public const STATUS_UNDERPAID = 'Underpaid';
+    public const STATUS_AWAITING_PAYMENT = 'Awaiting payment';
+    public const STATUS_CONFIRMING = 'Confirming';
+    public const STATUS_UNDER_REVIEW = 'Under review';
+    public const STATUS_EXPIRED = 'Expired';
+    public const STATUS_CANCELLED = 'Cancelled';
+    public const STATUS_UNKNOWN = 'Unknown';
+
+    /** Merchant order notes, written by the core when it applies a settlement. %1$s is always the Liddie payment id. */
+    public const NOTE_PAID = 'Liddie payment %1$s settled in full (%2$s %3$s received). The order is marked as paid.';
+    public const NOTE_PAID_AGAIN = 'Liddie payment %1$s also settled in full (%2$s %3$s) for this order, which another payment already paid. Review it and refund the payer if it is a duplicate.';
+    public const NOTE_PAID_CLOSED_ORDER = 'Liddie payment %1$s settled in full (%2$s %3$s), but the order is no longer awaiting payment, so it was not marked as paid. Review it: ship the order or refund the payer.';
+    public const NOTE_UNDERPAID = 'Liddie payment %1$s settled underpaid (%2$s). The order was not fulfilled: review it, then refund the payer or ask for the difference.';
+    public const NOTE_REVIEW = 'Liddie payment %1$s needs review: %2$s. The order was not fulfilled automatically.';
+    public const NOTE_EXPIRED = 'Liddie payment %1$s expired before it was fully paid. A late deposit can still settle it; the payer may also pay again.';
+    public const NOTE_CANCELLED = 'Liddie payment %1$s was cancelled before it was paid.';
+
+    /**
+     * Every currency of the Liddie registry: ticker => [symbol, coin name, network, icon file
+     * in assets/coins]. Order follows the registry (natives first, then tokens).
+     */
+    public const COINS = [
+        'BTC' => ['BTC', 'Bitcoin', 'Bitcoin', 'btc.svg'],
+        'LTC' => ['LTC', 'Litecoin', 'Litecoin', 'ltc.svg'],
+        'DOGE' => ['DOGE', 'Dogecoin', 'Dogecoin', 'doge.svg'],
+        'DASH' => ['DASH', 'Dash', 'Dash', 'dash.svg'],
+        'BCH' => ['BCH', 'Bitcoin Cash', 'Bitcoin Cash', 'bch.svg'],
+        'ETH' => ['ETH', 'Ethereum', 'Ethereum', 'eth.svg'],
+        'MATIC' => ['MATIC', 'Polygon', 'Polygon', 'matic.svg'],
+        'BNB' => ['BNB', 'BNB', 'BNB Smart Chain', 'bnb.svg'],
+        'ETH_BASE' => ['ETH', 'Ethereum', 'Base', 'base.svg'],
+        'AVAX' => ['AVAX', 'Avalanche', 'Avalanche', 'avax.svg'],
+        'SOL' => ['SOL', 'Solana', 'Solana', 'sol.svg'],
+        'XRP' => ['XRP', 'XRP', 'XRP Ledger', 'xrp.svg'],
+        'TRX' => ['TRX', 'Tron', 'Tron', 'trx.svg'],
+        'USDT_ERC20' => ['USDT', 'Tether USD', 'Ethereum', 'usdt.svg'],
+        'USDT_POLYGON' => ['USDT', 'Tether USD', 'Polygon', 'usdt.svg'],
+        'USDT_BSC' => ['USDT', 'Tether USD', 'BNB Smart Chain', 'usdt.svg'],
+        'USDC_ERC20' => ['USDC', 'USD Coin', 'Ethereum', 'usdc.svg'],
+        'USDC_POLYGON' => ['USDC', 'USD Coin', 'Polygon', 'usdc.svg'],
+        'USDC_AVAX' => ['USDC', 'USD Coin', 'Avalanche', 'usdc.svg'],
+        'USDT_AVAX' => ['USDT', 'Tether USD', 'Avalanche', 'usdt.svg'],
+        'USDT_BASE' => ['USDT', 'Tether USD', 'Base', 'usdt.svg'],
+        'USDT_TRC20' => ['USDT', 'Tether USD', 'Tron', 'usdt.svg'],
+        'USDC_SOL' => ['USDC', 'USD Coin', 'Solana', 'usdc.svg'],
+    ];
+
+    /** Fiat currencies whose ISO 4217 minor unit is not 2. Anything not listed uses 2 decimals. */
+    private const FIAT_DECIMALS = [
+        'BIF' => 0, 'CLP' => 0, 'DJF' => 0, 'GNF' => 0, 'ISK' => 0, 'JPY' => 0, 'KMF' => 0, 'KRW' => 0,
+        'PYG' => 0, 'RWF' => 0, 'UGX' => 0, 'UYI' => 0, 'VND' => 0, 'VUV' => 0, 'XAF' => 0, 'XOF' => 0, 'XPF' => 0,
+        'BHD' => 3, 'IQD' => 3, 'JOD' => 3, 'KWD' => 3, 'LYD' => 3, 'OMR' => 3, 'TND' => 3,
+    ];
+
+    /** @return list<string> Every Liddie ticker, registry order. */
+    public static function tickers(): array
+    {
+        return array_keys(self::COINS);
+    }
+
+    public static function isTicker(string $ticker): bool
+    {
+        return isset(self::COINS[$ticker]);
+    }
+
+    /** "USDT (Tron)", "BTC (Bitcoin)", "ETH (Base)"; the ticker itself for an unknown one. */
+    public static function displayName(string $ticker): string
+    {
+        $coin = self::COINS[$ticker] ?? null;
+
+        return $coin === null ? $ticker : sprintf('%s (%s)', $coin[0], $coin[2]);
+    }
+
+    /** "USDT"; the ticker itself for an unknown one. */
+    public static function symbol(string $ticker): string
+    {
+        return self::COINS[$ticker][0] ?? $ticker;
+    }
+
+    /** "Tether USD"; the ticker itself for an unknown one. */
+    public static function coinName(string $ticker): string
+    {
+        return self::COINS[$ticker][1] ?? $ticker;
+    }
+
+    /** "Tron"; null for an unknown ticker. */
+    public static function network(string $ticker): ?string
+    {
+        return self::COINS[$ticker][2] ?? null;
+    }
+
+    /** File name of the coin icon in the core icon set (assets/coins); null for an unknown ticker. */
+    public static function iconFile(string $ticker): ?string
+    {
+        return self::COINS[$ticker][3] ?? null;
+    }
+
+    /** Decimals of a fiat amount in an ISO 4217 currency. */
+    public static function fiatDecimals(string $currency): int
+    {
+        return self::FIAT_DECIMALS[strtoupper($currency)] ?? 2;
+    }
+
+    /**
+     * A minimum as the plain figure to show: the currency's decimals, a fraction beyond them
+     * rounded UP (a minimum shown lower than the real one would invite a refusal). Null for
+     * anything that is not a positive plain decimal.
+     */
+    public static function minimumAmount(string $amount, string $currency): ?string
+    {
+        if (!Decimal::isPlainDecimal($amount) || !Decimal::isPositive($amount)) {
+            return null;
+        }
+        $decimals = self::fiatDecimals($currency);
+        $normalized = Decimal::normalize($amount);
+        [$whole, $fraction] = array_pad(explode('.', $normalized, 2), 2, '');
+        $kept = substr(str_pad($fraction, $decimals, '0'), 0, $decimals);
+        $rest = substr($fraction, $decimals);
+        $digits = ltrim($whole . $kept, '0');
+        $digits = $digits === '' ? '0' : $digits;
+        if (trim($rest, '0') !== '') {
+            $digits = self::incrementDigits($digits);
+        }
+        $digits = str_pad($digits, $decimals + 1, '0', STR_PAD_LEFT);
+        if ($decimals === 0) {
+            return $digits;
+        }
+
+        return substr($digits, 0, -$decimals) . '.' . substr($digits, -$decimals);
+    }
+
+    /** "Minimum 23.00 EUR"; null when the amount is not a positive plain decimal or the code is not ISO-shaped. */
+    public static function minimumLine(string $amount, string $currency): ?string
+    {
+        $currency = strtoupper($currency);
+        $figure = self::minimumAmount($amount, $currency);
+        if ($figure === null || preg_match('/^[A-Z]{3}$/D', $currency) !== 1) {
+            return null;
+        }
+
+        return sprintf(self::MINIMUM_LINE, $figure, $currency);
+    }
+
+    /** The short status word of a CustomerStatus. */
+    public static function statusLabel(CustomerStatus $status): string
+    {
+        return match ($status) {
+            CustomerStatus::Paid => self::STATUS_PAID,
+            CustomerStatus::Processing => self::STATUS_CONFIRMING,
+            CustomerStatus::AwaitingPayment => self::STATUS_AWAITING_PAYMENT,
+            CustomerStatus::PartiallyPaid => self::STATUS_PARTIALLY_PAID,
+            CustomerStatus::Underpaid => self::STATUS_UNDERPAID,
+            CustomerStatus::UnderReview => self::STATUS_UNDER_REVIEW,
+            CustomerStatus::Expired => self::STATUS_EXPIRED,
+            CustomerStatus::Cancelled => self::STATUS_CANCELLED,
+            CustomerStatus::Unknown => self::STATUS_UNKNOWN,
+        };
+    }
+
+    /**
+     * The shopper sentences, by concept. Each value IS the CustomerMessages constant (one
+     * definition); this map only names the concept so adapters and tests can walk it.
+     *
+     * @return array<string, string>
+     */
+    public static function shopperMessages(): array
+    {
+        return [
+            'belowMinimum' => CustomerMessages::BELOW_MINIMUM,
+            'belowMinimumWithFigure' => CustomerMessages::BELOW_MINIMUM_WITH_FIGURE,
+            'possiblyBelowMinimum' => CustomerMessages::POSSIBLY_BELOW_MINIMUM,
+            'unavailable' => CustomerMessages::NOT_AVAILABLE,
+            'paid' => CustomerMessages::STATUS_PAID,
+            'processing' => CustomerMessages::STATUS_PROCESSING,
+            'awaitingPayment' => CustomerMessages::STATUS_AWAITING_PAYMENT,
+            'partiallyPaid' => CustomerMessages::STATUS_PARTIALLY_PAID,
+            'underpaid' => CustomerMessages::STATUS_UNDERPAID,
+            'underReview' => CustomerMessages::STATUS_UNDER_REVIEW,
+            'expired' => CustomerMessages::STATUS_EXPIRED,
+            'cancelled' => CustomerMessages::STATUS_CANCELLED,
+            'unknown' => CustomerMessages::STATUS_UNKNOWN,
+            'temporary' => CustomerMessages::TEMPORARY,
+            'rejected' => CustomerMessages::REJECTED,
+        ];
+    }
+
+    /** "1299" + 1 => "1300", "999" + 1 => "1000". */
+    private static function incrementDigits(string $digits): string
+    {
+        $i = \strlen($digits) - 1;
+        while ($i >= 0 && $digits[$i] === '9') {
+            $digits[$i] = '0';
+            $i--;
+        }
+
+        return $i < 0 ? '1' . $digits : substr_replace($digits, (string) ((int) $digits[$i] + 1), $i, 1);
+    }
+}

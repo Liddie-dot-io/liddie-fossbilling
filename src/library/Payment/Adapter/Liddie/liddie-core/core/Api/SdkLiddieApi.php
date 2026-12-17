@@ -176,6 +176,8 @@ final class SdkLiddieApi implements LiddieApi
         }
         $code = $e->errorCode;
         $apiAnswered = $this->transport->lastBodyIsJsonObject();
+        $body = \is_array($e->body) ? $e->body : [];
+        $details = \is_array($body['error'] ?? null) ? $body['error'] : [];
 
         return match (true) {
             $status === 401 => new ApiFailure(ApiFailureKind::BadKey, 'Liddie rejected the API key (HTTP 401)', $status, $code, $e),
@@ -185,7 +187,7 @@ final class SdkLiddieApi implements LiddieApi
             $status === 409 => new ApiFailure(ApiFailureKind::Conflict, 'Liddie refused the request with a conflict (HTTP 409' . ($code !== null ? ', ' . $code : '') . ')', $status, $code, $e),
             $status === 429 => new ApiFailure(ApiFailureKind::RateLimited, 'Liddie rate limit reached (HTTP 429)', $status, $code, $e),
             $status >= 500 => new ApiFailure(ApiFailureKind::ServiceUnavailable, sprintf('Liddie is temporarily unavailable (HTTP %d)', $status), $status, $code, $e),
-            $status >= 400 => new ApiFailure(ApiFailureKind::InvalidRequest, sprintf('Liddie refused the request as invalid (HTTP %d%s)', $status, $code !== null ? ', ' . $code : ''), $status, $code, $e),
+            $status >= 400 => new ApiFailure(ApiFailureKind::InvalidRequest, sprintf('Liddie refused the request as invalid (HTTP %d%s)', $status, $code !== null ? ', ' . $code : ''), $status, $code, $e, $details),
             default => new ApiFailure(ApiFailureKind::UnexpectedResponse, sprintf('Unexpected answer from Liddie (HTTP %d)', $status), $status, $code, $e),
         };
     }

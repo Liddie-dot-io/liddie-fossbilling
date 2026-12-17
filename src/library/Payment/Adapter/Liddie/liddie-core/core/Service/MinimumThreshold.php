@@ -1,0 +1,39 @@
+<?php
+
+declare(strict_types=1);
+
+namespace LiddieFOSSBilling\Vendor\Liddie\PluginCore\Service;
+
+/**
+ * The minimum of one coin in the store currency, as thresholds in minor units (cents for
+ * EUR and USD) that a checkout compares the order total with:
+ *
+ * - $amount: the figure to show ("23.00"), null when none is known in that currency;
+ * - $belowUnits: a total under it is CERTAINLY below the minimum (disable the coin);
+ * - $hintUnits: a total under it shows the minimum but keeps the coin selectable
+ *   (possibly below: the figure is an estimate).
+ *
+ * The thresholds only drive the checkout display. Liddie's answer to the payment request
+ * stays the final word: a coin that passes here can still be refused.
+ */
+final class MinimumThreshold
+{
+    public function __construct(
+        public readonly string $currency,
+        public readonly int $decimals,
+        public readonly ?string $amount,
+        public readonly ?int $belowUnits,
+        public readonly ?int $hintUnits,
+    ) {
+    }
+
+    public static function none(string $currency, int $decimals): self
+    {
+        return new self($currency, $decimals, null, null, null);
+    }
+
+    public function isKnown(): bool
+    {
+        return $this->belowUnits !== null || $this->hintUnits !== null;
+    }
+}

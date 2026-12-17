@@ -65,6 +65,6 @@ final class ReturnHandler
         }
         $latest = $results[0] ?? null;
 
-        return $latest === null ? CustomerStatus::Processing : CustomerStatus::fromOutcome($latest->decision->outcome);
+        return $latest === null ? CustomerStatus::Processing : CustomerStatus::fromOutcome($latest->decision->outcome, $latest->paymentStatus);
     }
 }

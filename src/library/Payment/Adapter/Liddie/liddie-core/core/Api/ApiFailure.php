@@ -17,6 +17,14 @@ final class ApiFailure extends \RuntimeException
         public readonly ?int $httpStatus = null,
         public readonly ?string $errorCode = null,
         ?\Throwable $previous = null,
+        /**
+         * The API's error object (`error` of the body) when it answered one, for the coded
+         * refusals whose figures the caller may use (AMOUNT_BELOW_MINIMUM: minimumAmount,
+         * minimumCurrency, minimumUsd). Untrusted: every reader validates each field.
+         *
+         * @var array<array-key, mixed>
+         */
+        public readonly array $errorDetails = [],
     ) {
         parent::__construct($message, $httpStatus ?? 0, $previous);
     }

@@ -140,6 +140,8 @@ final class Text
         return match ($status) {
             CustomerStatus::Paid => self::t('Thank you. Your payment was received and this invoice is paid.'),
             CustomerStatus::Processing => self::t('Your payment is being confirmed on the network. The invoice is marked as paid when it is complete.'),
+            CustomerStatus::AwaitingPayment => self::t('We have not received your payment yet. If you already sent it, this page will update when it arrives; otherwise return to the payment page to complete it.'),
+            CustomerStatus::PartiallyPaid => self::t('Part of your payment was received, but the invoice total is not covered yet. Return to the payment page to send the remaining amount.'),
             CustomerStatus::Underpaid => self::t('Your payment was received but it is less than the invoice total. We will contact you.'),
             CustomerStatus::UnderReview => self::t('Your payment was received and is being reviewed. We will contact you if anything is needed.'),
             CustomerStatus::Expired => self::t('The payment expired before it was completed. You can pay the invoice again.'),

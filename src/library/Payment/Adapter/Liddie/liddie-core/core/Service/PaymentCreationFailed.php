@@ -32,6 +32,10 @@ final class PaymentCreationFailed extends \RuntimeException
      * @param string|null $minimumUsd For BELOW_MINIMUM: the minimum in USD when it could be read.
      * @param bool $minimumCertain For BELOW_MINIMUM: false when a code-less refusal of a EUR total
      *     inside the exchange-rate band only probably means the minimum (say "may be below").
+     * @param string|null $minimumAmount For BELOW_MINIMUM: the minimum Liddie stated in the order's
+     *     own currency (plain decimal, rounded up to the cent by Liddie), when its coded refusal
+     *     carried one that passed validation. Prefer it to the USD figure.
+     * @param string|null $minimumCurrency The ISO code of $minimumAmount (always the order currency).
      */
     public function __construct(
         public readonly string $reason,
@@ -39,7 +43,24 @@ final class PaymentCreationFailed extends \RuntimeException
         ?\Throwable $previous = null,
         public readonly ?string $minimumUsd = null,
         public readonly bool $minimumCertain = true,
+        public readonly ?string $minimumAmount = null,
+        public readonly ?string $minimumCurrency = null,
     ) {
         parent::__construct($message, 0, $previous);
+    }
+
+    /**
+     * The minimum to show, in the order currency when Liddie stated it, else in USD:
+     * [plain decimal, ISO code], or null when no figure is known.
+     *
+     * @return array{0: string, 1: string}|null
+     */
+    public function minimumFigure(): ?array
+    {
+        if ($this->minimumAmount !== null && $this->minimumCurrency !== null) {
+            return [$this->minimumAmount, $this->minimumCurrency];
+        }
+
+        return $this->minimumUsd !== null ? [$this->minimumUsd, 'USD'] : null;
     }
 }
