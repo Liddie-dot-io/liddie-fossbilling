@@ -1,0 +1,112 @@
+# Liddie for FOSSBilling
+
+Accept cryptocurrency payments for FOSSBilling invoices with [Liddie](https://liddie.io).
+The payer picks a currency on the invoice payment page, pays on the secure Liddie checkout
+page, and the invoice is marked as paid only after the payment is read back from Liddie
+and verified.
+
+The extension has two parts:
+
+| Part | Path in FOSSBilling | What it does |
+|------|---------------------|--------------|
+| Payment gateway | `library/Payment/Adapter/Liddie/` | The payment option on invoices, the webhook endpoint (FOSSBilling `ipn.php`) and the return from the Liddie checkout. |
+| Module | `modules/Liddie/` | Extensions > Liddie: connection test, "Check payments now", the list of Liddie payments that need review, the payment check on every cron run and the `liddie:reconcile` console command. |
+
+Both share the Liddie plugin core (bundled and scoped under `liddie-core/`, no Composer
+dependencies at runtime).
+
+## Requirements
+
+- FOSSBilling 0.8 (tested on 0.8.9) with PHP 8.2 or later (tested on PHP 8.2 and 8.5).
+- PHP extensions `curl`, `json` and `pdo_mysql` (already required by FOSSBilling).
+- The FOSSBilling cron job running (`*/5 * * * * php /path/to/fossbilling/cron.php`).
+- Invoices in **USD or EUR**, matching the display currency of your Liddie account.
+- A Liddie account: an API key with permission to create and read payments, and a webhook.
+- FOSSBilling served over public HTTPS for webhooks and for the return to your site.
+  Without HTTPS, payments are still applied by the payment check on every cron run.
+
+## Install
+
+1. Download `liddie-fossbilling-<version>.zip` from the releases page.
+2. Unzip it into the FOSSBilling root, so that `library/Payment/Adapter/Liddie/` and
+   `modules/Liddie/` land next to the existing folders. The `liddie-docs/` folder holds
+   this README, the changelog and the license; it is not needed at runtime.
+3. In the admin area, open **Extensions**, find **Liddie** and click **Activate**. This
+   creates the `liddie_*` tables.
+4. Open **System > Payment gateways > New payment gateway** and install **Liddie**.
+
+To build the zip from a checkout: `php bin/build-package.php` (output in `dist/`).
+
+## Configure
+
+1. In the Liddie dashboard, create an API key (Developers, API keys). Use a `lid_test_`
+   key for the sandbox and a `lid_live_` key for real payments.
+2. In FOSSBilling, open the Liddie gateway (**System > Payment gateways**) and copy the
+   **IPN Callback URL** shown at the bottom (`https://your-site/ipn.php?gateway_id=N`).
+3. In the Liddie dashboard, create a webhook that points to that URL and copy its signing
+   secret (shown once).
+4. Back in the gateway settings:
+   - paste the API key and the webhook signing secret into the fields of the mode you use
+     (sandbox fields while **Enable Test Mode** is on, live fields when it is off);
+   - choose the **Currencies offered at checkout** (none lets the payer choose on the
+     Liddie checkout page); every currency has a minimum payment amount;
+   - optionally set the payment lifetime;
+   - set **Accepted Currencies** to the currency of your Liddie account (USD or EUR);
+   - enable the gateway and **Allow One Time Payments**.
+5. Open **Extensions > Liddie** and click **Test connection**.
+
+Saved keys and secrets are never shown again: the fields stay empty, and leaving them empty
+keeps the saved value.
+
+## How a payment is verified
+
+- The webhook is a notification, never proof. Its HMAC-SHA256 signature over the raw body
+  is checked in constant time with a 300-second window; then the payment is read back from
+  Liddie with your API key and must match the invoice (store, invoice reference, amount,
+  fiat currency, payment id) before anything changes.
+- The move to paid is one conditional database update, so replayed or concurrent
+  deliveries pay an invoice exactly once. The payment is then applied the way FOSSBilling's
+  own gateways do it: a processed transaction, a credit to the client, and the invoice paid
+  from that credit. A failure in that step is finished by the next delivery or cron run,
+  never applied twice.
+- An underpaid payment, a repeat deposit or anything that does not match is held for
+  review (Extensions > Liddie) and never marks the invoice as paid.
+- The return from the Liddie checkout and the payment check on every cron run use the
+  same read-back, so a lost webhook still settles the invoice.
+
+## Verify the installation
+
+1. Test mode on, sandbox key and secret saved, **Test connection** says "Connected".
+2. Create an invoice in USD or EUR of at least 25.00 and open its payment page as the
+   client; pick a currency and continue to the Liddie checkout.
+3. In the Liddie sandbox, simulate the payment; the invoice becomes **Paid** within seconds
+   (webhook) or at the next cron run (payment check).
+4. Run the check by hand at any time: `php console.php liddie:reconcile`.
+
+## Troubleshooting
+
+| Symptom | Cause and fix |
+|---------|---------------|
+| The payer sees "This amount is below the minimum for the selected payment method (25.00 USD)." | Each currency has a minimum payment amount. The payer can pick another currency on the same page, or the invoice total must be higher. |
+| The payer sees "This payment method is not available right now." | The keys are missing or wrong, or the invoice currency is not the display currency of your Liddie account. Run **Test connection** and check the FOSSBilling log (channel `liddie`). |
+| **Test connection**: "The Liddie network edge answered with a security challenge instead of the API." | The Liddie edge challenged the request from your server. The extension never tries to get around it: wait a few minutes and try again. If it persists, contact Liddie support with your server's public IP address. |
+| Invoices stay unpaid after a payment | Check that the webhook URL in the Liddie dashboard is the IPN Callback URL of this gateway, that FOSSBilling is reachable over HTTPS, and that the cron job runs (**Extensions > Liddie** shows the last cron run). |
+| "Too many requests" on the invoice payment page | FOSSBilling limits payment page loads per IP address (`invoice_payment_ip`, 10 an hour by default). Adjust `rate_limiter.policies` in `config.php` if your clients need more. |
+| An invoice is listed under "Needs review" | Read its latest note: an underpaid payment, a repeat deposit or a payment that does not match the invoice. Settle it by hand (refund or apply), then click **Mark reviewed**. |
+| "Awaiting application" is not 0 | A verified payment could not be applied to its invoice yet (for example a database error). The next cron run retries it; the FOSSBilling log has the reason. |
+
+## Development
+
+```sh
+composer install
+composer test              # PHPUnit unit suite: real core and SDK, SQLite, fakes that lie
+composer analyse           # PHPStan level max
+```
+
+`tests/Integration/container-integration.php` runs inside a FOSSBilling container against
+MariaDB (exactly-once under 6 concurrent workers, idempotent credits); see the file header.
+
+## License
+
+Apache-2.0. The bundled Liddie plugin core and PHP SDK keep their own licenses
+(`liddie-core/LICENSE`, `liddie-core/LICENSE-liddie-php`).

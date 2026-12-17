@@ -1,0 +1,384 @@
+<?php
+
+declare(strict_types=1);
+
+namespace LiddieFOSSBilling\Tests\Unit;
+
+use LiddieFOSSBilling\Checkout\CheckoutFlow;
+use LiddieFOSSBilling\Checkout\CheckoutView;
+use LiddieFOSSBilling\Db\Row;
+use LiddieFOSSBilling\Ipn\IpnProcessor;
+use LiddieFOSSBilling\Tests\Fake\Fixtures;
+use LiddieFOSSBilling\Tests\Fake\Harness;
+use LiddieFOSSBilling\Tests\Fake\ScriptedTransport;
+use LiddieFOSSBilling\Vendor\Liddie\Http\TransportException;
+use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Domain\CheckoutUrls;
+use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Domain\OrderState;
+use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\TestCase;
+
+/**
+ * The checkout and the IPN entry point run the real core and the real SDK client against
+ * SQLite, an in-memory FOSSBilling and a scripted transport. Every read-back can lie.
+ */
+final class PaymentFlowTest extends TestCase
+{
+    private Harness $h;
+    private CheckoutUrls $urls;
+
+    protected function setUp(): void
+    {
+        $this->h = new Harness();
+        $this->h->billing->add(Fixtures::INVOICE);
+        $this->urls = new CheckoutUrls('https://billing.example/ipn.php?gateway_id=3&invoice_id=7&invoice_hash=x&redirect=1', 'https://billing.example/invoice/x');
+    }
+
+    // Checkout
+
+    public function testSeveralCoinsShowThePickerWithoutCallingLiddie(): void
+    {
+        $view = (new CheckoutFlow($this->h->gateway(['LTC', 'DOGE'])))->view(Fixtures::INVOICE, null, $this->urls);
+
+        self::assertSame(CheckoutView::CHOOSE, $view->kind);
+        self::assertSame(['LTC', 'DOGE'], $view->coins);
+        self::assertSame([], $this->h->transport->requests);
+    }
+
+    public function testACoinTheMerchantDoesNotOfferIsIgnored(): void
+    {
+        $view = (new CheckoutFlow($this->h->gateway(['LTC', 'DOGE'])))->view(Fixtures::INVOICE, 'BTC', $this->urls);
+
+        self::assertSame(CheckoutView::CHOOSE, $view->kind);
+        self::assertSame([], $this->h->transport->requests);
+    }
+
+    public function testPickingACoinCreatesABoundPaymentAndShowsTheCheckoutLink(): void
+    {
+        $this->h->script([Fixtures::ok(Fixtures::payment('WAITING', ['paymentId' => Fixtures::PAYMENT, 'amountPaid' => 0, 'amountPaidExact' => '0']), 201)]);
+
+        $view = (new CheckoutFlow($this->h->gateway(['LTC', 'DOGE'])))->view(Fixtures::INVOICE, 'LTC', $this->urls);
+
+        self::assertSame(CheckoutView::REDIRECT, $view->kind);
+        self::assertNotNull($view->checkoutUrl);
+        self::assertStringStartsWith('https://', $view->checkoutUrl);
+        self::assertSame([Fixtures::PAYMENT], $this->h->gateway()->orders()->find('7')?->paymentIds);
+
+        $request = $this->h->transport->requests[0];
+        self::assertSame('POST', $request['method']);
+        $body = json_decode((string) $request['body'], true, 32, JSON_THROW_ON_ERROR);
+        self::assertIsArray($body);
+        self::assertSame('fb-7', $body['merchantOrderId'] ?? null);
+        self::assertSame('LTC', $body['currency'] ?? null);
+        self::assertIsArray($body['metadata'] ?? null);
+        self::assertSame(Fixtures::STORE, $body['metadata']['liddie_store'] ?? null);
+        self::assertStringNotContainsString(Fixtures::API_KEY, (string) $request['body']);
+    }
+
+    public function testBelowMinimumRefusalTellsThePayerTheMinimumAndKeepsTheInvoiceUnpaid(): void
+    {
+        $this->h->billing->add(8, '3.00');
+        $this->h->script([
+            ScriptedTransport::json(400, ['ok' => false, 'error' => ['code' => 'AMOUNT_BELOW_MINIMUM', 'message' => 'Amount is below the minimum']]),
+            Fixtures::minimum('USDT_TRC20', 25),
+        ]);
+
+        $view = (new CheckoutFlow($this->h->gateway(['USDT_TRC20', 'LTC'])))->view(8, 'USDT_TRC20', $this->urls);
+
+        self::assertSame(CheckoutView::REFUSED, $view->kind);
+        self::assertSame('warning', $view->tone);
+        self::assertSame('This amount is below the minimum for the selected payment method (25.00 USD). Choose another payment method or add items to your order.', $view->message);
+        self::assertSame(['USDT_TRC20', 'LTC'], $view->coins, 'The payer can pick another coin');
+        self::assertSame([], $this->h->billing->applied);
+    }
+
+    public function testACodelessRefusalIsNotBlamedOnTheAmountWhenTheTotalIsAboveTheMinimum(): void
+    {
+        $this->h->script([
+            ScriptedTransport::json(400, ['error' => 'Payment creation failed']),
+            Fixtures::minimum('LTC', 5),
+        ]);
+
+        $view = (new CheckoutFlow($this->h->gateway()))->view(Fixtures::INVOICE, null, $this->urls);
+
+        self::assertSame(CheckoutView::REFUSED, $view->kind);
+        self::assertStringNotContainsString('minimum', (string) $view->message);
+        self::assertStringNotContainsString('Payment creation failed', (string) $view->message);
+    }
+
+    public function testEdgeChallengeOnCreationIsATemporaryMessageWithoutInternals(): void
+    {
+        $this->h->script([ScriptedTransport::edgeChallenge(), ScriptedTransport::edgeChallenge(), ScriptedTransport::edgeChallenge()]);
+
+        $view = (new CheckoutFlow($this->h->gateway()))->view(Fixtures::INVOICE, null, $this->urls);
+
+        self::assertSame(CheckoutView::REFUSED, $view->kind);
+        self::assertSame('The payment could not be started right now. Please try again in a few minutes.', $view->message);
+        self::assertLessThanOrEqual(3, \count($this->h->transport->requests));
+        self::assertStringNotContainsString(Fixtures::API_KEY, $this->h->log->dump());
+    }
+
+    public function testDisplayCurrencyConflictIsShownAsUnavailableNotAsARawError(): void
+    {
+        $this->h->script([ScriptedTransport::json(409, ['ok' => false, 'error' => ['code' => 'DISPLAY_CURRENCY_CHANGED', 'message' => 'Display currency is EUR', 'currency' => 'EUR']])]);
+
+        $view = (new CheckoutFlow($this->h->gateway()))->view(Fixtures::INVOICE, null, $this->urls);
+
+        self::assertSame(CheckoutView::REFUSED, $view->kind);
+        self::assertSame('This payment method is not available right now. Please choose another payment method.', $view->message);
+    }
+
+    public function testSwitchingCoinCancelsTheUnfundedPaymentFirst(): void
+    {
+        $gateway = $this->h->gateway(['LTC', 'DOGE']);
+        $gateway->orders()->attachPayment('7', Fixtures::PAYMENT);
+        $this->h->script([
+            Fixtures::ok(Fixtures::payment('WAITING', ['amountPaid' => 0, 'amountPaidExact' => '0'])),
+            Fixtures::ok(Fixtures::payment('CANCELLED', ['amountPaid' => 0, 'amountPaidExact' => '0'])),
+            // The core reads the retired payment back, sees it cancelled and creates a new attempt.
+            Fixtures::ok(Fixtures::payment('CANCELLED', ['amountPaid' => 0, 'amountPaidExact' => '0'])),
+            Fixtures::ok(Fixtures::payment('WAITING', ['currency' => 'DOGE', 'paymentId' => Fixtures::PAYMENT_2, 'amountPaid' => 0, 'amountPaidExact' => '0'], Fixtures::PAYMENT_2), 201),
+        ]);
+
+        $view = (new CheckoutFlow($gateway))->view(Fixtures::INVOICE, 'DOGE', $this->urls);
+
+        self::assertSame(CheckoutView::REDIRECT, $view->kind);
+        $methods = array_map(static fn (array $r): string => $r['method'] . ' ' . (string) parse_url($r['url'], PHP_URL_PATH), $this->h->transport->requests);
+        self::assertStringStartsWith('GET ', $methods[0]);
+        self::assertStringStartsWith('POST ', $methods[1]);
+        self::assertStringContainsString(Fixtures::PAYMENT . '/cancel', $methods[1]);
+        self::assertStringStartsWith('POST ', $methods[3]);
+        self::assertSame(0, $this->h->transport->remaining());
+        self::assertSame([Fixtures::PAYMENT, Fixtures::PAYMENT_2], $gateway->orders()->find('7')?->paymentIds);
+    }
+
+    public function testAFundedPaymentIsNeverCancelledByACoinSwitch(): void
+    {
+        $gateway = $this->h->gateway(['LTC', 'DOGE']);
+        $gateway->orders()->attachPayment('7', Fixtures::PAYMENT);
+        $this->h->script([
+            Fixtures::ok(Fixtures::payment('CONFIRMING')),
+            // The core then reads the open payment back and resumes it instead of creating another.
+            Fixtures::ok(Fixtures::payment('CONFIRMING')),
+        ]);
+
+        (new CheckoutFlow($gateway))->view(Fixtures::INVOICE, 'DOGE', $this->urls);
+
+        foreach ($this->h->transport->requests as $request) {
+            self::assertStringNotContainsString('cancel', strtolower($request['url']));
+        }
+    }
+
+    // Webhooks through ipn.php
+
+    public function testSignedWebhookPaysTheInvoiceOnceFromTheReadBackEvenWhenReplayed(): void
+    {
+        $this->attached();
+        $this->h->script([Fixtures::ok(Fixtures::payment('FINISHED')), Fixtures::ok(Fixtures::payment('FINISHED'))]);
+        $ipn = Fixtures::ipnFromWebhook(Fixtures::webhook($this->h->now()));
+
+        $first = (new IpnProcessor($this->h->gateway()))->process(41, $ipn);
+        $second = (new IpnProcessor($this->h->gateway()))->process(42, $ipn);
+
+        self::assertTrue($first->ok());
+        self::assertTrue($second->ok());
+        self::assertSame(7, $first->invoiceId);
+        self::assertSame(1, $this->h->billing->credits(Fixtures::INVOICE));
+        self::assertSame(41, $this->h->billing->applied[0]['transactionId'], 'The payment is recorded on the IPN transaction of the winning request');
+        self::assertSame(1, Row::int($this->h->row()['paid_transitions'] ?? 0));
+    }
+
+    /** @return iterable<string, array{0: string}> */
+    public static function forgeries(): iterable
+    {
+        yield 'wrong secret' => ['secret'];
+        yield 'tampered body' => ['body'];
+        yield 'stale timestamp' => ['stale'];
+        yield 'missing signature' => ['missing'];
+    }
+
+    #[DataProvider('forgeries')]
+    public function testForgedWebhooksAreRefusedWithoutAnyReadBack(string $kind): void
+    {
+        $this->attached();
+        $timestamp = $kind === 'stale' ? $this->h->now() - 3600 : $this->h->now();
+        [$raw, $headers] = Fixtures::webhook($timestamp, 'payment.finished', [], $kind === 'secret' ? str_repeat('ab', 32) : Fixtures::SECRET);
+        if ($kind === 'body') {
+            $raw = str_replace('"livemode":false', '"livemode":true', $raw);
+        }
+        if ($kind === 'missing') {
+            unset($headers['x-liddie-sig']);
+        }
+
+        $result = (new IpnProcessor($this->h->gateway()))->process(41, Fixtures::ipnFromWebhook([$raw, $headers]));
+
+        self::assertSame(401, $result->httpStatus);
+        self::assertSame([], $this->h->transport->requests);
+        self::assertSame([], $this->h->billing->applied);
+    }
+
+    public function testWebhookClaimingFinishedIsNotTrustedWhenTheReadBackIsStillWaiting(): void
+    {
+        $this->attached();
+        $this->h->script([Fixtures::ok(Fixtures::payment('WAITING', ['amountPaid' => 0, 'amountPaidExact' => '0']))]);
+
+        (new IpnProcessor($this->h->gateway()))->process(41, Fixtures::ipnFromWebhook(Fixtures::webhook($this->h->now())));
+
+        self::assertSame(OrderState::Pending, $this->h->gateway()->orders()->find('7')?->state);
+        self::assertSame([], $this->h->billing->applied);
+    }
+
+    /** @return iterable<string, array{0: array<string, mixed>}> */
+    public static function lyingReadBacks(): iterable
+    {
+        yield 'inflated fiat amount' => [['fiatAmount' => 4990]];
+        yield 'wrong fiat currency' => [['fiatCurrency' => 'EUR']];
+        yield 'another store' => [['metadata' => ['liddie_store' => Fixtures::OTHER_STORE, 'liddie_order' => '7', 'liddie_platform' => 'fossbilling']]];
+        yield 'another invoice reference' => [['merchantOrderId' => 'fb-8']];
+        yield 'a different payment id' => [['_id' => Fixtures::PAYMENT_2]];
+        yield 'received less than invoiced' => [['amountPaid' => 0.2, 'amountPaidExact' => '0.2']];
+    }
+
+    /** @param array<string, mixed> $lie */
+    #[DataProvider('lyingReadBacks')]
+    public function testFinishedReadBackThatDoesNotMatchTheInvoiceNeverPaysIt(array $lie): void
+    {
+        $this->attached();
+        $this->h->script([Fixtures::ok(Fixtures::payment('FINISHED', $lie))]);
+
+        (new IpnProcessor($this->h->gateway()))->process(41, Fixtures::ipnFromWebhook(Fixtures::webhook($this->h->now())));
+
+        self::assertCount(1, $this->h->transport->requests, 'The lie must have been read back');
+        self::assertNotSame(OrderState::Paid, $this->h->gateway()->orders()->find('7')?->state);
+        self::assertSame([], $this->h->billing->applied);
+    }
+
+    public function testThrowingReadBackAsksLiddieToRetryAndTheRetryPays(): void
+    {
+        $this->attached();
+        $this->h->script([new TransportException('timed out'), Fixtures::ok(Fixtures::payment('FINISHED'))]);
+        $ipn = Fixtures::ipnFromWebhook(Fixtures::webhook($this->h->now()));
+
+        $first = (new IpnProcessor($this->h->gateway()))->process(41, $ipn);
+        $second = (new IpnProcessor($this->h->gateway()))->process(42, $ipn);
+
+        self::assertSame(503, $first->httpStatus);
+        self::assertTrue($second->ok());
+        self::assertSame(1, $this->h->billing->credits(Fixtures::INVOICE));
+    }
+
+    public function testEdgeChallengeOnTheReadBackIsRetriedLaterAndChangesNothing(): void
+    {
+        $this->attached();
+        $this->h->script([ScriptedTransport::edgeChallenge(), ScriptedTransport::edgeChallenge(), ScriptedTransport::edgeChallenge()]);
+
+        $result = (new IpnProcessor($this->h->gateway()))->process(41, Fixtures::ipnFromWebhook(Fixtures::webhook($this->h->now())));
+
+        self::assertSame(503, $result->httpStatus);
+        self::assertSame([], $this->h->billing->applied);
+    }
+
+    public function testAFossBillingFailureAfterThePaidTransitionIsFinishedByTheRedelivery(): void
+    {
+        $this->attached();
+        $this->h->billing->failNext = 1;
+        $this->h->script([Fixtures::ok(Fixtures::payment('FINISHED')), Fixtures::ok(Fixtures::payment('FINISHED'))]);
+        $ipn = Fixtures::ipnFromWebhook(Fixtures::webhook($this->h->now()));
+
+        $first = (new IpnProcessor($this->h->gateway()))->process(41, $ipn);
+        $second = (new IpnProcessor($this->h->gateway()))->process(42, $ipn);
+
+        self::assertGreaterThanOrEqual(500, $first->httpStatus);
+        self::assertTrue($second->ok());
+        self::assertSame(1, $this->h->billing->credits(Fixtures::INVOICE));
+        self::assertSame(1, Row::int($this->h->row()['paid_transitions'] ?? 0));
+    }
+
+    public function testRepeatDepositOnAPaidInvoiceIsFlaggedForReviewAndNotCreditedAgain(): void
+    {
+        $this->attached();
+        $this->h->script([Fixtures::ok(Fixtures::payment('FINISHED'))]);
+        (new IpnProcessor($this->h->gateway()))->process(41, Fixtures::ipnFromWebhook(Fixtures::webhook($this->h->now())));
+
+        $child = Fixtures::payment('FINISHED', ['parentPaymentId' => Fixtures::PAYMENT, 'isRepeatDeposit' => true], Fixtures::PAYMENT_2);
+        $this->h->script([Fixtures::ok($child), Fixtures::ok(Fixtures::payment('FINISHED'))]);
+        $webhook = Fixtures::webhook($this->h->now(), 'payment.repeat_deposit_processed', ['parentPaymentId' => Fixtures::PAYMENT], Fixtures::SECRET, Fixtures::PAYMENT_2);
+        $result = (new IpnProcessor($this->h->gateway()))->process(43, Fixtures::ipnFromWebhook($webhook));
+
+        self::assertLessThan(500, $result->httpStatus);
+        self::assertSame(7, $result->invoiceId, 'The child payment is traced to the invoice through its parent');
+        self::assertSame(1, $this->h->billing->credits(Fixtures::INVOICE));
+        self::assertSame(Fixtures::PAYMENT, $this->h->row()['paid_by_payment_id'] ?? null);
+    }
+
+    // The payer coming back from the hosted checkout
+
+    public function testReturnWithTheRightHashReadsBackAndPaysOnce(): void
+    {
+        $this->attached();
+        $this->h->script([Fixtures::ok(Fixtures::payment('FINISHED')), Fixtures::ok(Fixtures::payment('FINISHED'))]);
+        $ipn = Fixtures::ipnFromReturn('7', Fixtures::hashOf(7));
+
+        $first = (new IpnProcessor($this->h->gateway()))->process(41, $ipn);
+        $second = (new IpnProcessor($this->h->gateway()))->process(42, $ipn);
+
+        self::assertTrue($first->ok());
+        self::assertTrue($second->ok());
+        self::assertSame(1, $this->h->billing->credits(Fixtures::INVOICE));
+    }
+
+    /** @return iterable<string, array{0: string, 1: string, 2: int}> */
+    public static function badReturns(): iterable
+    {
+        yield 'wrong hash' => ['7', 'not-the-hash', 403];
+        yield 'hash of another invoice' => ['7', Fixtures::hashOf(8), 403];
+        yield 'empty hash' => ['7', '', 400];
+        yield 'injected id' => ['7 OR 1=1', Fixtures::hashOf(7), 400];
+        yield 'unknown invoice' => ['99', Fixtures::hashOf(99), 403];
+    }
+
+    #[DataProvider('badReturns')]
+    public function testReturnWithoutTheInvoiceHashChangesNothing(string $invoiceId, string $hash, int $status): void
+    {
+        $this->attached();
+
+        $result = (new IpnProcessor($this->h->gateway()))->process(41, Fixtures::ipnFromReturn($invoiceId, $hash));
+
+        self::assertSame($status, $result->httpStatus);
+        self::assertSame([], $this->h->transport->requests);
+        self::assertSame([], $this->h->billing->applied);
+    }
+
+    public function testAnythingElseReachingTheGatewayIsRefused(): void
+    {
+        $result = (new IpnProcessor($this->h->gateway()))->process(41, ['get' => ['gateway_id' => '3'], 'post' => [], 'server' => [], 'http_raw_post_data' => '']);
+
+        self::assertSame(400, $result->httpStatus);
+        self::assertSame([], $this->h->transport->requests);
+    }
+
+    public function testHeadersAreRebuiltFromTheStoredServerCopy(): void
+    {
+        self::assertSame(
+            ['x-liddie-sig' => 'abc', 'content-type' => 'application/json'],
+            IpnProcessor::headers(['HTTP_X_LIDDIE_SIG' => 'abc', 'CONTENT_TYPE' => 'application/json', 'REQUEST_METHOD' => 'POST', 'HTTP_BROKEN' => ['x']]),
+        );
+        self::assertSame([], IpnProcessor::headers('nope'));
+    }
+
+    public function testNoKeyOrSecretEverReachesTheLog(): void
+    {
+        $this->attached();
+        $this->h->script([Fixtures::ok(Fixtures::payment('FINISHED'))]);
+        (new IpnProcessor($this->h->gateway()))->process(41, Fixtures::ipnFromWebhook(Fixtures::webhook($this->h->now())));
+        (new IpnProcessor($this->h->gateway()))->process(42, Fixtures::ipnFromWebhook(Fixtures::webhook($this->h->now(), 'payment.finished', [], str_repeat('cd', 32))));
+
+        $log = $this->h->log->dump();
+        self::assertStringNotContainsString(Fixtures::API_KEY, $log);
+        self::assertStringNotContainsString(Fixtures::SECRET, $log);
+    }
+
+    private function attached(): void
+    {
+        $this->h->gateway()->orders()->attachPayment('7', Fixtures::PAYMENT);
+    }
+}

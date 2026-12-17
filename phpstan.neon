@@ -1,0 +1,16 @@
+includes:
+    - vendor/phpstan/phpstan-phpunit/extension.neon
+
+parameters:
+    level: max
+    paths:
+        - src/library/Payment/Adapter/Liddie/lib/src
+        - tests
+    excludePaths:
+        # FOSSBilling-coupled glue (Pimple container, Box_Log, Doctrine models): covered by the
+        # integration tests inside the lab container and by the e2e scenarios, not by static analysis.
+        - src/library/Payment/Adapter/Liddie/lib/src/Platform
+        - src/library/Payment/Adapter/Liddie/lib/src/Log
+        - tests/Integration
+    bootstrapFiles:
+        - src/library/Payment/Adapter/Liddie/lib/bootstrap.php

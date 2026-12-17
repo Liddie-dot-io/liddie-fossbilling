@@ -1,0 +1,6 @@
+/vendor/
+/build/
+/dist/
+.phpunit.result.cache
+.env
+*.local.php

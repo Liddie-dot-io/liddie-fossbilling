@@ -1,0 +1,11 @@
+{
+  "id": "liddie",
+  "type": "mod",
+  "name": "Liddie",
+  "description": "Companion of the Liddie crypto payment gateway: connection test, payment checks on every cron run, and a review list of Liddie payments.",
+  "icon_url": "icon.svg",
+  "author": "Liddie",
+  "author_url": "https://liddie.io",
+  "license": "Apache-2.0",
+  "version": "0.1.0"
+}

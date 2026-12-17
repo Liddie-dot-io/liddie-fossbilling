@@ -1,0 +1,166 @@
+<?php
+
+declare(strict_types=1);
+
+/*
+ * Integration test of the FOSSBilling glue against the real platform and MariaDB. Runs
+ * INSIDE the plugin-lab container (it needs FOSSBilling's bootstrap and database), with the
+ * adapter mounted at library/Payment/Adapter/Liddie and the lab set up by
+ * plugin-lab/platforms/fossbilling/setup.sh:
+ *
+ *   docker compose exec -T fossbilling sh -c 'cat > /tmp/liddie-it.php' < tests/Integration/container-integration.php
+ *   docker compose exec -T -u www-data fossbilling php /tmp/liddie-it.php
+ *
+ * It never calls Liddie: payment ids are synthetic and the money path is driven through
+ * the adapter's store, exactly as the core drives it after a verified read-back.
+ * Exit code 0 when every check passed. Prints only ids and counters.
+ */
+
+use LiddieFOSSBilling\Db\Database;
+use LiddieFOSSBilling\Platform\FossFactory;
+use LiddieFOSSBilling\Platform\FossInvoiceBilling;
+use LiddieFOSSBilling\Store\InvoiceOrderStore;
+use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Support\SystemClock;
+
+if (PHP_SAPI !== 'cli') {
+    exit(1);
+}
+
+chdir('/var/www/html');
+require '/var/www/html/load.php';
+$di = include '/var/www/html/di.php';
+$di['translate']();
+require_once '/var/www/html/library/Payment/Adapter/Liddie/lib/bootstrap.php';
+
+$failures = 0;
+$check = static function (bool $ok, string $what) use (&$failures): void {
+    echo ($ok ? 'PASS ' : 'FAIL ') . $what . "\n";
+    if (!$ok) {
+        $failures++;
+    }
+};
+
+$gatewayId = (int) $di['dbal']->fetchOne("SELECT id FROM pay_gateway WHERE gateway = 'Liddie' ORDER BY id ASC LIMIT 1");
+$clientId = (int) $di['dbal']->fetchOne("SELECT id FROM client WHERE email = 'customer@lab.invalid'");
+if ($gatewayId === 0 || $clientId === 0) {
+    fwrite(STDERR, "The lab is not set up: run plugin-lab/platforms/fossbilling/setup.sh\n");
+    exit(2);
+}
+
+/** A fresh approved, unpaid USD invoice of the lab customer. */
+$newInvoice = static function (string $total) use ($di, $clientId): int {
+    $client = $di['db']->getExistingModelById('Client', $clientId);
+    $invoice = $di['mod_service']('Invoice')->prepareInvoice($client, [
+        'items' => [['title' => 'Liddie integration test', 'price' => $total, 'quantity' => 1]],
+        'approve' => true,
+    ]);
+
+    return (int) $invoice->id;
+};
+$syntheticPaymentId = static fn (): string => bin2hex(random_bytes(12));
+
+$db = FossFactory::database($di);
+$billing = new FossInvoiceBilling($di, $db);
+$store = static fn (Database $db): InvoiceOrderStore => new InvoiceOrderStore($db, $billing, new SystemClock(), $gatewayId);
+
+$credits = static fn (int $invoiceId): int => (int) $di['dbal']->fetchOne(
+    "SELECT COUNT(*) FROM client_balance b JOIN transaction t ON b.type = 'transaction' AND b.rel_id = t.id WHERE t.invoice_id = ?",
+    [$invoiceId],
+);
+
+// 1. The snapshot reads the invoice as FOSSBilling computes it.
+$invoiceId = $newInvoice('12.34');
+$snapshot = $billing->invoice($invoiceId);
+$check($snapshot !== null && $snapshot->total === '12.34' && $snapshot->currency === 'USD' && $snapshot->isUnpaid(), 'invoice snapshot: total, currency and status');
+$check($billing->invoice(999999999) === null, 'invoice snapshot: unknown invoice is null');
+
+$clientBalance = static fn (): float => (float) $di['dbal']->fetchOne('SELECT COALESCE(SUM(amount), 0) FROM client_balance WHERE client_id = ?', [$clientId]);
+$balanceBefore = $clientBalance();
+
+// 2. markPaid on MariaDB: one winner, the invoice paid from one credit, a processed transaction.
+$orders = $store($db);
+$paymentId = $syntheticPaymentId();
+$orders->attachPayment((string) $invoiceId, $paymentId);
+$first = $orders->markPaid((string) $invoiceId, $paymentId);
+$second = $orders->markPaid((string) $invoiceId, $paymentId);
+$status = $di['dbal']->fetchOne('SELECT status FROM invoice WHERE id = ?', [$invoiceId]);
+$tx = $di['dbal']->fetchAssociative('SELECT status, txn_id, amount, currency, type FROM transaction WHERE invoice_id = ? AND txn_id = ?', [$invoiceId, $paymentId]);
+$check($first && !$second, 'markPaid: exactly one winner');
+$check($status === 'paid', 'markPaid: FOSSBilling invoice is paid');
+$check($credits($invoiceId) === 1, 'markPaid: exactly one credit on the client balance');
+$check(is_array($tx) && $tx['status'] === 'processed' && $tx['currency'] === 'USD' && $tx['type'] === 'payment' && (float) $tx['amount'] === 12.34, 'markPaid: a processed payment transaction carries the Liddie payment id');
+$check(abs($clientBalance() - $balanceBefore) < 0.00001, 'markPaid: the credit was spent on the invoice (client balance unchanged)');
+
+// 3. applyPayment is idempotent on its own (a crash between the credit and the bookkeeping).
+$billing->applyPayment($invoiceId, $paymentId, $gatewayId, null);
+$check($credits($invoiceId) === 1 && abs($clientBalance() - $balanceBefore) < 0.00001, 'applyPayment again: no second credit, balance unchanged');
+
+// A redelivery on a new IPN request carries a new FOSSBilling transaction id: still no second credit.
+$di['dbal']->executeStatement("INSERT INTO transaction (gateway_id, status, ipn, created_at, updated_at) VALUES (?, 'received', '{}', NOW(), NOW())", [$gatewayId]);
+$redeliveryTx = (int) $di['dbal']->lastInsertId();
+$billing->applyPayment($invoiceId, $paymentId, $gatewayId, $redeliveryTx);
+$check($credits($invoiceId) === 1 && abs($clientBalance() - $balanceBefore) < 0.00001, 'applyPayment on a new IPN transaction: no second credit');
+
+// 4. Concurrency: N processes race to mark the same invoice paid with the same payment.
+$raceInvoice = $newInvoice('20.00');
+$racePayment = $syntheticPaymentId();
+$store($db)->attachPayment((string) $raceInvoice, $racePayment);
+$workerSource = '/tmp/liddie-it-worker-' . bin2hex(random_bytes(4)) . '.php';
+file_put_contents($workerSource, <<<'PHP'
+<?php
+declare(strict_types=1);
+chdir('/var/www/html');
+require '/var/www/html/load.php';
+$di = include '/var/www/html/di.php';
+require_once '/var/www/html/library/Payment/Adapter/Liddie/lib/bootstrap.php';
+$db = LiddieFOSSBilling\Platform\FossFactory::database($di);
+$store = new LiddieFOSSBilling\Store\InvoiceOrderStore($db, new LiddieFOSSBilling\Platform\FossInvoiceBilling($di, $db), new LiddieFOSSBilling\Vendor\Liddie\PluginCore\Support\SystemClock(), (int) $argv[3]);
+try {
+    echo $store->markPaid($argv[1], $argv[2]) ? 'won' : 'lost';
+} catch (\Throwable $e) {
+    echo 'error:' . $e::class;
+}
+PHP);
+$workers = [];
+for ($i = 0; $i < 6; $i++) {
+    $process = proc_open(['php', $workerSource, (string) $raceInvoice, $racePayment, (string) $gatewayId], [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+    if (!is_resource($process)) {
+        fwrite(STDERR, "could not start a worker\n");
+        exit(2);
+    }
+    $workers[] = [$process, $pipes];
+}
+$outcomes = [];
+foreach ($workers as [$process, $pipes]) {
+    $outcomes[] = trim((string) stream_get_contents($pipes[1]));
+    fclose($pipes[1]);
+    fclose($pipes[2]);
+    proc_close($process);
+}
+unlink($workerSource);
+$counts = array_count_values($outcomes);
+$row = $db->fetchRow('SELECT paid_transitions, fulfilment FROM liddie_invoice WHERE invoice_id = ?', [$raceInvoice]);
+$check(($counts['won'] ?? 0) === 1, 'race: exactly one of 6 concurrent workers won (' . json_encode($counts) . ')');
+$check((int) ($row['paid_transitions'] ?? 0) === 1 && ($row['fulfilment'] ?? null) === InvoiceOrderStore::FULFILMENT_DONE, 'race: one paid transition, fulfilment done');
+$check($credits($raceInvoice) === 1, 'race: exactly one credit');
+
+// 5. A different payment can never pay an invoice another payment already paid.
+$other = $syntheticPaymentId();
+$store($db)->attachPayment((string) $raceInvoice, $other);
+$check(!$store($db)->markPaid((string) $raceInvoice, $other) && $credits($raceInvoice) === 1, 'second payment on a paid invoice: refused, no credit');
+
+// 6. A payment id cannot be attached to two invoices.
+$third = $newInvoice('5.00');
+try {
+    $store($db)->attachPayment((string) $third, $paymentId);
+    $check(false, 'attachPayment: a payment id bound to another invoice is refused');
+} catch (\RuntimeException) {
+    $check(true, 'attachPayment: a payment id bound to another invoice is refused');
+}
+
+// 7. An invoice cancelled in FOSSBilling is not payable by Liddie any more.
+$di['dbal']->executeStatement("UPDATE invoice SET status = 'canceled' WHERE id = ?", [$third]);
+$check($store($db)->find((string) $third)?->state->canBecomePaid() === false, 'cancelled invoice: not payable');
+
+echo $failures === 0 ? "ALL PASSED\n" : $failures . " FAILED\n";
+exit($failures === 0 ? 0 : 1);

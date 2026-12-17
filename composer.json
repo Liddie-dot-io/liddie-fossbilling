@@ -1,0 +1,44 @@
+{
+    "name": "liddie/liddie-fossbilling",
+    "description": "Liddie crypto payments for FOSSBilling: a payment gateway adapter and an admin module over the shared Liddie plugin core. Development tooling only; the extension ships with no Composer runtime dependencies (the core and SDK are bundled, scoped, in liddie-core/).",
+    "type": "project",
+    "license": "Apache-2.0",
+    "homepage": "https://docs.liddie.io",
+    "authors": [
+        {
+            "name": "Liddie",
+            "email": "office@liddie.io",
+            "homepage": "https://liddie.io"
+        }
+    ],
+    "require": {
+        "php": ">=8.2",
+        "ext-curl": "*",
+        "ext-json": "*",
+        "ext-pdo": "*"
+    },
+    "require-dev": {
+        "phpstan/phpstan": "^2.1",
+        "phpstan/phpstan-phpunit": "^2.0",
+        "phpunit/phpunit": "^11.5"
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "LiddieFOSSBilling\\Tests\\": "tests/"
+        },
+        "files": [
+            "src/library/Payment/Adapter/Liddie/lib/bootstrap.php"
+        ]
+    },
+    "scripts": {
+        "test": "phpunit --testsuite unit",
+        "test:integration": "phpunit --testsuite integration",
+        "analyse": "phpstan analyse --no-progress --memory-limit=1G"
+    },
+    "config": {
+        "sort-packages": true,
+        "platform": {
+            "php": "8.2.0"
+        }
+    }
+}

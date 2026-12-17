@@ -1,0 +1,97 @@
+<?php
+
+declare(strict_types=1);
+
+namespace LiddieFOSSBilling\Tests\Unit;
+
+use LiddieFOSSBilling\Admin\Dashboard;
+use LiddieFOSSBilling\Admin\Maintenance;
+use LiddieFOSSBilling\Tests\Fake\Fixtures;
+use LiddieFOSSBilling\Tests\Fake\Harness;
+use LiddieFOSSBilling\Tests\Fake\ScriptedTransport;
+use PHPUnit\Framework\TestCase;
+
+/** The scheduled job (FOSSBilling cron hook and liddie:reconcile) and the admin overview. */
+final class MaintenanceTest extends TestCase
+{
+    private Harness $h;
+
+    protected function setUp(): void
+    {
+        $this->h = new Harness();
+        $this->h->billing->add(Fixtures::INVOICE);
+        $this->h->gateway()->orders()->attachPayment('7', Fixtures::PAYMENT);
+    }
+
+    public function testReconcileHealsALostWebhookFromTheReadBackOnce(): void
+    {
+        $this->h->script([Fixtures::ok(Fixtures::payment('FINISHED')), Fixtures::ok(Fixtures::payment('FINISHED'))]);
+
+        $first = (new Maintenance($this->h->gateway()))->run();
+        $second = (new Maintenance($this->h->gateway()))->run();
+
+        self::assertSame(1, $first['paid']);
+        self::assertSame(0, $second['paid']);
+        self::assertSame(0, $second['checked'], 'A paid invoice is no longer checked');
+        self::assertSame(1, $this->h->billing->credits(Fixtures::INVOICE));
+    }
+
+    public function testAPaymentStillSweepingIsLeftForTheNextRun(): void
+    {
+        $this->h->script([Fixtures::ok(Fixtures::payment('SWEEP_QUEUED'))]);
+
+        $report = (new Maintenance($this->h->gateway()))->run();
+
+        self::assertSame(1, $report['checked']);
+        self::assertSame(0, $report['paid']);
+        self::assertSame([], $this->h->billing->applied);
+    }
+
+    public function testADueCreditIsCompletedByTheJobAndCountedUntilThen(): void
+    {
+        $orders = $this->h->gateway()->orders();
+        $this->h->billing->failNext = 2;
+        try {
+            $orders->markPaid('7', Fixtures::PAYMENT);
+        } catch (\RuntimeException) {
+        }
+
+        $failed = (new Maintenance($this->h->gateway()))->run();
+        self::assertSame(1, $failed['failures']);
+        self::assertSame(1, $failed['stillDue']);
+        self::assertSame(1, (new Dashboard($this->h->db))->counts()['due']);
+
+        $healed = (new Maintenance($this->h->gateway()))->run();
+        self::assertSame(1, $healed['completed']);
+        self::assertSame(0, $healed['stillDue']);
+        self::assertSame(1, $this->h->billing->credits(Fixtures::INVOICE));
+        self::assertStringNotContainsString('simulated FOSSBilling failure', $this->h->log->dump(), 'Only the exception class is logged');
+    }
+
+    public function testEdgeChallengeStopsTheRunEarlyAndChangesNothing(): void
+    {
+        $this->h->script([ScriptedTransport::edgeChallenge(), ScriptedTransport::edgeChallenge(), ScriptedTransport::edgeChallenge()]);
+
+        $report = (new Maintenance($this->h->gateway()))->run();
+
+        self::assertSame('edge_challenge', $report['stopped']);
+        self::assertSame([], $this->h->billing->applied);
+    }
+
+    public function testDashboardListsReviewFirstWithNotes(): void
+    {
+        $this->h->billing->add(8);
+        $orders = $this->h->gateway()->orders();
+        $orders->attachPayment('8', Fixtures::PAYMENT_2);
+        $orders->holdForReview('8');
+        $orders->addNote('8', 'Liddie payment needs review.');
+
+        $dashboard = new Dashboard($this->h->db);
+        $recent = $dashboard->recent();
+
+        self::assertSame(8, $recent[0]['invoiceId']);
+        self::assertTrue($recent[0]['needsReview']);
+        self::assertSame('Liddie payment needs review.', $recent[0]['notes'][0]['note']);
+        self::assertSame(['awaiting' => 2, 'review' => 1, 'paid' => 0, 'due' => 0], $dashboard->counts());
+    }
+}

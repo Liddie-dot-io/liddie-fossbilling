@@ -1,0 +1,294 @@
+<?php
+
+declare(strict_types=1);
+
+namespace LiddieFOSSBilling\Store;
+
+use LiddieFOSSBilling\Billing\InvoiceBilling;
+use LiddieFOSSBilling\Billing\InvoiceSnapshot;
+use LiddieFOSSBilling\Db\Database;
+use LiddieFOSSBilling\Db\Row;
+use LiddieFOSSBilling\Db\Schema;
+use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Domain\Order;
+use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Domain\OrderState;
+use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Port\Clock;
+use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Port\OrderStore;
+
+/**
+ * FOSSBilling invoices as the core's orders.
+ *
+ * The order id is the invoice id; the reference sent to Liddie as merchantOrderId is
+ * "fb-<invoice id>". The adapter keeps its own payment state per invoice in
+ * liddie_invoice, and the move to paid is ONE conditional UPDATE on that row, so two
+ * concurrent or replayed deliveries can never both win. Only the winner (or a retry of a
+ * winner whose FOSSBilling side effects did not finish) applies the payment to the
+ * invoice, under a per-invoice lock, through InvoiceBilling.
+ */
+final class InvoiceOrderStore implements OrderStore
+{
+    public const REFERENCE_PREFIX = 'fb-';
+
+    public const STATE_PENDING = 'pending';
+    public const STATE_ON_HOLD = 'on_hold';
+    public const STATE_PAID = 'paid';
+
+    public const FULFILMENT_NONE = 'none';
+    public const FULFILMENT_DUE = 'due';
+    public const FULFILMENT_DONE = 'done';
+
+    private const LOCK_SECONDS = 15;
+
+    private ?int $currentTransactionId = null;
+
+    public function __construct(
+        private readonly Database $db,
+        private readonly InvoiceBilling $billing,
+        private readonly Clock $clock,
+        private readonly int $gatewayId,
+    ) {
+        Schema::ensure($db);
+    }
+
+    /**
+     * The FOSSBilling transaction of the IPN request being processed. When that request
+     * pays the invoice, the payment is recorded on this transaction instead of a new one.
+     */
+    public function useTransaction(?int $transactionId): void
+    {
+        $this->currentTransactionId = $transactionId;
+    }
+
+    public static function reference(int $invoiceId): string
+    {
+        return self::REFERENCE_PREFIX . $invoiceId;
+    }
+
+    public function find(string $orderId): ?Order
+    {
+        $invoiceId = self::invoiceId($orderId);
+        if ($invoiceId === null) {
+            return null;
+        }
+        $invoice = $this->billing->invoice($invoiceId);
+        if ($invoice === null) {
+            return null;
+        }
+        $row = $this->row($invoiceId);
+        $payments = array_map(
+            static fn (array $r): string => Row::str($r['payment_id']),
+            $this->db->fetchAll('SELECT payment_id FROM liddie_payment WHERE invoice_id = ? ORDER BY id ASC', [$invoiceId]),
+        );
+        $paidBy = $row !== null && \is_string($row['paid_by_payment_id'] ?? null) && $row['paid_by_payment_id'] !== '' ? $row['paid_by_payment_id'] : null;
+        $amount = self::isChargeable($invoice->total) ? $invoice->total : '0.00';
+
+        return new Order(
+            (string) $invoiceId,
+            self::reference($invoiceId),
+            $amount,
+            $invoice->currency,
+            self::state($invoice, $row),
+            $payments,
+            $paidBy,
+        );
+    }
+
+    public function attachPayment(string $orderId, string $paymentId): void
+    {
+        $invoiceId = $this->requireInvoiceId($orderId);
+        $now = $this->now();
+        $this->ensureRow($invoiceId, $now);
+        $this->db->execute(
+            $this->db->insertIgnore() . ' INTO liddie_payment (payment_id, invoice_id, created_at) VALUES (?, ?, ?)',
+            [$paymentId, $invoiceId, $now],
+        );
+        $owner = $this->db->fetchRow('SELECT invoice_id FROM liddie_payment WHERE payment_id = ?', [$paymentId]);
+        if ($owner === null || Row::int($owner['invoice_id']) !== $invoiceId) {
+            throw new \RuntimeException('A Liddie payment id is already attached to another invoice');
+        }
+    }
+
+    public function markPaid(string $orderId, string $paymentId): bool
+    {
+        $invoiceId = $this->requireInvoiceId($orderId);
+        $changed = $this->db->execute(
+            'UPDATE liddie_invoice SET state = ?, paid_by_payment_id = ?, paid_transitions = paid_transitions + 1, fulfilment = ?, updated_at = ? WHERE invoice_id = ? AND state IN (?, ?)',
+            [self::STATE_PAID, $paymentId, self::FULFILMENT_DUE, $this->now(), $invoiceId, self::STATE_PENDING, self::STATE_ON_HOLD],
+        ) === 1;
+
+        if ($changed) {
+            $this->completeFulfilment($invoiceId);
+
+            return true;
+        }
+
+        // Not the winner. If the winner was this same payment and FOSSBilling did not finish
+        // applying it (a crash or a database error after the transition), finish it now:
+        // a retried webhook or the reconcile must never leave a paid invoice unpaid.
+        $row = $this->row($invoiceId);
+        if ($row !== null && ($row['state'] ?? null) === self::STATE_PAID && ($row['paid_by_payment_id'] ?? null) === $paymentId && ($row['fulfilment'] ?? null) === self::FULFILMENT_DUE) {
+            $this->completeFulfilment($invoiceId);
+        }
+
+        return false;
+    }
+
+    public function holdForReview(string $orderId): bool
+    {
+        $invoiceId = $this->requireInvoiceId($orderId);
+        $now = $this->now();
+        $this->ensureRow($invoiceId, $now);
+        $this->db->execute('UPDATE liddie_invoice SET needs_review = 1, updated_at = ? WHERE invoice_id = ?', [$now, $invoiceId]);
+
+        return $this->db->execute(
+            'UPDATE liddie_invoice SET state = ?, updated_at = ? WHERE invoice_id = ? AND state = ?',
+            [self::STATE_ON_HOLD, $now, $invoiceId, self::STATE_PENDING],
+        ) === 1;
+    }
+
+    public function addNote(string $orderId, string $note): void
+    {
+        $invoiceId = $this->requireInvoiceId($orderId);
+        $this->db->execute('INSERT INTO liddie_note (invoice_id, note, created_at) VALUES (?, ?, ?)', [$invoiceId, $note, $this->now()]);
+    }
+
+    public function findAwaitingPayment(\DateTimeImmutable $createdAfter, int $limit): array
+    {
+        $rows = $this->db->fetchAll(
+            'SELECT i.invoice_id FROM liddie_invoice i WHERE i.state IN (?, ?) AND i.created_at >= ? '
+            . 'AND EXISTS (SELECT 1 FROM liddie_payment p WHERE p.invoice_id = i.invoice_id) '
+            . 'ORDER BY CASE WHEN i.checked_at IS NULL THEN 0 ELSE 1 END, i.checked_at ASC, i.invoice_id ASC LIMIT ' . max(1, min(100, $limit)),
+            [self::STATE_PENDING, self::STATE_ON_HOLD, self::format($createdAfter)],
+        );
+        $orders = [];
+        foreach ($rows as $row) {
+            $order = $this->find(Row::str($row['invoice_id']));
+            if ($order !== null && $order->state->canBecomePaid()) {
+                $orders[] = $order;
+            } elseif ($order !== null) {
+                // Paid, cancelled or refunded in FOSSBilling: nothing left to reconcile.
+                $this->markChecked(Row::str($row['invoice_id']), $this->clock->now());
+            }
+        }
+
+        return $orders;
+    }
+
+    public function markChecked(string $orderId, \DateTimeImmutable $checkedAt): void
+    {
+        $invoiceId = $this->requireInvoiceId($orderId);
+        $this->db->execute('UPDATE liddie_invoice SET checked_at = ? WHERE invoice_id = ?', [self::format($checkedAt), $invoiceId]);
+    }
+
+    /**
+     * Invoices the adapter moved to paid whose FOSSBilling side effects did not complete.
+     * The scheduled job finishes them; the admin page shows them as an alert until then.
+     *
+     * @return list<int>
+     */
+    public function dueFulfilments(int $limit = 20): array
+    {
+        $rows = $this->db->fetchAll(
+            'SELECT invoice_id FROM liddie_invoice WHERE state = ? AND fulfilment = ? ORDER BY updated_at ASC LIMIT ' . max(1, min(100, $limit)),
+            [self::STATE_PAID, self::FULFILMENT_DUE],
+        );
+
+        return array_map(static fn (array $r): int => Row::int($r['invoice_id']), $rows);
+    }
+
+    /** Finish applying a paid invoice whose FOSSBilling side effects are still due. */
+    public function completeFulfilment(int $invoiceId): void
+    {
+        $lock = 'fulfil:' . $invoiceId;
+        if (!$this->db->acquireLock($lock, self::LOCK_SECONDS)) {
+            throw new \RuntimeException('Another request is applying this Liddie payment; it will be retried');
+        }
+        try {
+            $row = $this->row($invoiceId);
+            if ($row === null || ($row['state'] ?? null) !== self::STATE_PAID || ($row['fulfilment'] ?? null) !== self::FULFILMENT_DUE) {
+                return;
+            }
+            $paymentId = Row::str($row['paid_by_payment_id']);
+            $known = isset($row['fb_transaction_id']) ? Row::int($row['fb_transaction_id']) : null;
+            $transactionId = $this->billing->applyPayment($invoiceId, $paymentId, $this->gatewayId, $known ?: $this->currentTransactionId);
+            $this->db->execute(
+                'UPDATE liddie_invoice SET fulfilment = ?, fb_transaction_id = ?, updated_at = ? WHERE invoice_id = ? AND fulfilment = ?',
+                [self::FULFILMENT_DONE, $transactionId, $this->now(), $invoiceId, self::FULFILMENT_DUE],
+            );
+        } finally {
+            $this->db->releaseLock($lock);
+        }
+    }
+
+    /** Clear the "needs review" flag after a person looked at the invoice. */
+    public function clearReview(int $invoiceId): bool
+    {
+        return $this->db->execute('UPDATE liddie_invoice SET needs_review = 0, updated_at = ? WHERE invoice_id = ? AND needs_review = 1', [$this->now(), $invoiceId]) === 1;
+    }
+
+    /** @return array<string, mixed>|null */
+    public function row(int $invoiceId): ?array
+    {
+        return $this->db->fetchRow('SELECT * FROM liddie_invoice WHERE invoice_id = ?', [$invoiceId]);
+    }
+
+    /** Which invoice a Liddie payment id belongs to, if this store created it. */
+    public function invoiceOfPayment(string $paymentId): ?int
+    {
+        $row = $this->db->fetchRow('SELECT invoice_id FROM liddie_payment WHERE payment_id = ?', [$paymentId]);
+
+        return $row === null ? null : Row::int($row['invoice_id']);
+    }
+
+    /** @param array<string, mixed>|null $row */
+    private static function state(InvoiceSnapshot $invoice, ?array $row): OrderState
+    {
+        $state = $row['state'] ?? self::STATE_PENDING;
+        if ($state === self::STATE_PAID) {
+            return OrderState::Paid;
+        }
+        // Paid by other means (credits, an administrator), cancelled or refunded: the core
+        // must not touch it, and a settling Liddie payment is reported for review.
+        if (!$invoice->isUnpaid()) {
+            return OrderState::Other;
+        }
+
+        return $state === self::STATE_ON_HOLD ? OrderState::OnHold : OrderState::Pending;
+    }
+
+    private function ensureRow(int $invoiceId, string $now): void
+    {
+        $this->db->execute(
+            $this->db->insertIgnore() . ' INTO liddie_invoice (invoice_id, gateway_id, state, created_at, updated_at) VALUES (?, ?, ?, ?, ?)',
+            [$invoiceId, $this->gatewayId, self::STATE_PENDING, $now, $now],
+        );
+    }
+
+    private function requireInvoiceId(string $orderId): int
+    {
+        return self::invoiceId($orderId) ?? throw new \InvalidArgumentException('Not a FOSSBilling invoice id');
+    }
+
+    private static function invoiceId(string $orderId): ?int
+    {
+        if (preg_match('/^[1-9][0-9]{0,17}$/D', $orderId) !== 1) {
+            return null;
+        }
+
+        return (int) $orderId;
+    }
+
+    private static function isChargeable(string $total): bool
+    {
+        return preg_match('/^\d{1,12}\.\d{2}$/D', $total) === 1 && $total !== '0.00';
+    }
+
+    private function now(): string
+    {
+        return self::format($this->clock->now());
+    }
+
+    private static function format(\DateTimeImmutable $at): string
+    {
+        return $at->setTimezone(new \DateTimeZone('UTC'))->format('Y-m-d H:i:s');
+    }
+}

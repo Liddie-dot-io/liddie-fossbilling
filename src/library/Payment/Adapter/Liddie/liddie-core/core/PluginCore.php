@@ -1,0 +1,105 @@
+<?php
+
+declare(strict_types=1);
+
+namespace LiddieFOSSBilling\Vendor\Liddie\PluginCore;
+
+use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Api\ApiFactory;
+use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Api\LiddieApi;
+use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Domain\Settings;
+use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Log\RedactingLogger;
+use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Port\Clock;
+use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Port\Logger;
+use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Port\OrderStore;
+use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Port\ProcessedEvents;
+use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Port\SettingsStore;
+use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Service\ConnectionTester;
+use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Service\MinimumAmountChecker;
+use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Service\OrderSynchronizer;
+use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Service\PaymentCreator;
+use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Service\Reconciler;
+use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Service\ReturnHandler;
+use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Service\SettlementApplier;
+use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Service\WebhookHandler;
+use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Support\SystemClock;
+
+/**
+ * Composition root. An adapter builds one instance from its four ports and uses the
+ * services it needs:
+ *
+ *     $core = PluginCore::create($settingsStore, $orderStore, $processedEvents, $logger, 'woocommerce');
+ *     $result = $core->paymentCreator()->start($orderId, $urls);
+ */
+final class PluginCore
+{
+    public const VERSION = '0.1.0';
+
+    /** @var \Closure(Settings): LiddieApi */
+    private readonly \Closure $apiFor;
+    private readonly Logger $logger;
+    private readonly SettlementApplier $applier;
+
+    private function __construct(
+        private readonly SettingsStore $settings,
+        private readonly OrderStore $orders,
+        ProcessedEvents $events,
+        Logger $logger,
+        private readonly Clock $clock,
+        private readonly ApiFactory $apiFactory,
+        private readonly string $platform,
+    ) {
+        $this->logger = RedactingLogger::wrap($logger);
+        $factory = $this->apiFactory;
+        $this->apiFor = static fn (Settings $s): LiddieApi => $factory->create($s);
+        $this->applier = new SettlementApplier($orders, $events, $this->logger);
+    }
+
+    public static function create(
+        SettingsStore $settings,
+        OrderStore $orders,
+        ProcessedEvents $events,
+        Logger $logger,
+        string $platform,
+        ?Clock $clock = null,
+        ?ApiFactory $apiFactory = null,
+    ): self {
+        $clock ??= new SystemClock();
+
+        return new self($settings, $orders, $events, $logger, $clock, $apiFactory ?? new ApiFactory($clock), $platform);
+    }
+
+    public function paymentCreator(): PaymentCreator
+    {
+        return new PaymentCreator($this->settings, $this->orders, $this->apiFor, $this->applier, $this->logger, $this->clock, $this->platform, $this->minimumChecker());
+    }
+
+    public function minimumChecker(): MinimumAmountChecker
+    {
+        return new MinimumAmountChecker($this->settings, $this->apiFor, $this->logger);
+    }
+
+    public function webhookHandler(): WebhookHandler
+    {
+        return new WebhookHandler($this->settings, $this->orders, $this->apiFor, $this->applier, $this->logger, $this->clock);
+    }
+
+    public function returnHandler(): ReturnHandler
+    {
+        return new ReturnHandler($this->settings, $this->orders, $this->apiFor, new OrderSynchronizer($this->applier), $this->logger);
+    }
+
+    public function reconciler(): Reconciler
+    {
+        return new Reconciler($this->settings, $this->orders, $this->apiFor, new OrderSynchronizer($this->applier), $this->logger, $this->clock);
+    }
+
+    public function connectionTester(): ConnectionTester
+    {
+        return new ConnectionTester($this->apiFactory, $this->logger);
+    }
+
+    public function logger(): Logger
+    {
+        return $this->logger;
+    }
+}
