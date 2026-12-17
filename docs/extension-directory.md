@@ -14,9 +14,9 @@ been submitted.
 | Name | Liddie |
 | Author | Liddie (https://liddie.io) |
 | License | Apache-2.0 |
-| Latest version | 0.1.2 |
+| Latest version | 0.2.0 |
 | Compatibility | FOSSBilling 0.8 (tested on 0.8.9), PHP 8.2 or later |
-| Download | GitHub release asset `liddie-fossbilling-0.1.2.zip` (to be published) |
+| Download | GitHub release asset `liddie-fossbilling-0.2.0.zip` (to be published) |
 | Source | GitHub repository `liddie-fossbilling` under the Liddie organization (to be published) |
 | Documentation | README of the repository; https://docs.liddie.io |
 | Icon | `src/modules/Liddie/icon.svg` |
@@ -24,12 +24,12 @@ been submitted.
 
 ## Short description
 
-Accept cryptocurrency payments for FOSSBilling invoices with Liddie.
+Accept crypto payments for FOSSBilling invoices with Liddie.
 
 ## Description
 
-Liddie for FOSSBilling adds a cryptocurrency payment option to your invoices. The client
-picks a currency (Bitcoin, Litecoin, Ethereum, USDT and USDC on several networks, and
+Liddie for FOSSBilling adds a crypto payment option to your invoices. The client
+picks a coin (Bitcoin, Litecoin, Ethereum, USDT and USDC on several networks, and
 more), pays on the secure Liddie checkout page, and the invoice is marked as paid as soon
 as Liddie confirms the payment.
 

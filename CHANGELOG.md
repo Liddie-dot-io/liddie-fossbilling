@@ -6,6 +6,40 @@ All notable changes to Liddie for FOSSBilling are documented here. The format fo
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-17
+
+### Changed
+
+- Bundles Liddie plugin core 0.3.0. The method title, coin names ("USDT (Tron)",
+  "Litecoin"), minimum lines, status words and payer messages now come from the core term
+  table, so the wording is the same as in the other Liddie plugins. The payment page says
+  "Pay with crypto" and "Choose a coin".
+- Coin icons come from the core (official brand colours; Litecoin is now blue).
+- The minimum payments come from the core prefetch, cached in `liddie_meta`: coins the
+  invoice cannot reach are disabled before the click and show "Minimum <amount> <currency>".
+  The cron run refreshes the cache and removes the cache rows of 0.1.2.
+
+### Fixed
+
+- Every minimum on the payment page is in the invoice currency and comes from one source;
+  a EUR invoice no longer shows a USD minimum next to a EUR one.
+- A partially paid invoice opened from the plain payment link shows the partial payment and
+  the remaining amount, and continues the existing payment instead of offering a new one.
+- The payment column of **Extensions > Liddie** names the state of the Liddie payment (paid,
+  underpaid, expired, ...) instead of "Awaiting payment" for settled payments.
+- The Extensions list shows the installed version after an upgrade: the module records it on
+  the next cron run or visit of **Extensions > Liddie**. The README has upgrade steps.
+
+### Security
+
+- An `.htaccess` in the adapter folder lets Apache serve only its images; the bundled core
+  manifest, PHP sources and other files answer 403. The README has the matching nginx rule.
+
+### Known limitations
+
+- The "Processing Payment..." heading above the Liddie box belongs to the FOSSBilling
+  invoice template and cannot be changed by the adapter (see the README).
+
 ## [0.1.2] - 2026-12-17
 
 ### Fixed
