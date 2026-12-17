@@ -33,6 +33,35 @@ final class Harness
         $this->log = new RecordingLogger();
         $this->clock = new FakeClock();
         $this->transport = new ScriptedTransport([]);
+        $this->seedMinimums(self::PUBLISHED_MINIMUMS);
+    }
+
+    /** The sandbox's published USD minimums (GET /api/v1/min-orders, measured 2026-12-17). */
+    public const PUBLISHED_MINIMUMS = [
+        'BTC' => '25', 'USDT_TRC20' => '25', 'USDT_ERC20' => '25', 'USDC_ERC20' => '25',
+        'ETH' => '10', 'MATIC' => '10', 'BNB' => '10', 'ETH_BASE' => '10', 'AVAX' => '10',
+        'LTC' => '5', 'DOGE' => '5', 'DASH' => '5', 'BCH' => '5', 'SOL' => '5', 'XRP' => '5', 'TRX' => '5',
+        'USDT_POLYGON' => '5', 'USDT_BSC' => '5', 'USDC_SOL' => '5',
+    ];
+
+    /**
+     * Put a fresh published-minimums entry in the cache, as the scheduled check would.
+     *
+     * @param array<string, string> $usd
+     */
+    public function seedMinimums(array $usd, bool $ok = true, ?int $at = null): void
+    {
+        $this->db->execute('DELETE FROM liddie_meta WHERE name = ?', ['minimums:published:sandbox']);
+        $this->db->execute('INSERT INTO liddie_meta (name, value) VALUES (?, ?)', [
+            'minimums:published:sandbox',
+            json_encode(['at' => $at ?? $this->now(), 'ok' => $ok, 'usd' => $usd], JSON_THROW_ON_ERROR),
+        ]);
+    }
+
+    /** Forget the cached published minimums (a cold cache). */
+    public function forgetMinimums(): void
+    {
+        $this->db->execute('DELETE FROM liddie_meta WHERE name LIKE ?', ['minimums:%']);
     }
 
     /**
@@ -51,7 +80,7 @@ final class Harness
     {
         $factory = new ApiFactory($this->clock, fn (): Transport => $this->transport, 5.0, 0);
 
-        return new LiddieGateway(GatewayConfig::fromArray(Fixtures::config($coins, $override)), $this->db, $this->billing, $this->log, $this->clock, $factory);
+        return new LiddieGateway(GatewayConfig::fromArray(Fixtures::config($coins, $override)), $this->db, $this->billing, $this->log, $this->clock, $factory, fn (): Transport => $this->transport);
     }
 
     public function now(): int

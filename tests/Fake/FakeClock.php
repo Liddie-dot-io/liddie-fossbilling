@@ -20,6 +20,11 @@ final class FakeClock implements Clock
         return $this->now;
     }
 
+    public function advance(int $seconds): void
+    {
+        $this->now = $this->now->modify('+' . $seconds . ' seconds');
+    }
+
     public function sleep(int $milliseconds): void
     {
         $this->sleeps[] = $milliseconds;

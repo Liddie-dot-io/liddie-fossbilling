@@ -36,6 +36,7 @@ final class Schema
             $db->execute($sql);
         }
         self::addMissingColumns($db);
+        self::widenMetaValue($db);
         $ensured[$db] = true;
     }
 
@@ -67,6 +68,23 @@ final class Schema
                 if (!isset(self::invoiceColumns($db)[$name])) {
                     throw new \RuntimeException('Could not add the column ' . $name . ' to liddie_invoice', 0, $e);
                 }
+            }
+        }
+    }
+
+    /**
+     * 0.1.2: liddie_meta.value holds the cached minimum payments (JSON, a few hundred bytes),
+     * so installs from 0.1.0 and 0.1.1 move from VARCHAR(255) to TEXT. Idempotent.
+     */
+    private static function widenMetaValue(Database $db): void
+    {
+        if ($db->driver() !== Database::MYSQL) {
+            return;
+        }
+        foreach ($db->fetchAll('SHOW COLUMNS FROM liddie_meta') as $row) {
+            $type = $row['Type'] ?? $row['type'] ?? null;
+            if (($row['Field'] ?? null) === 'value' && \is_string($type) && str_starts_with(strtolower($type), 'varchar')) {
+                $db->execute('ALTER TABLE liddie_meta MODIFY value TEXT NOT NULL');
             }
         }
     }
@@ -147,7 +165,7 @@ final class Schema
             ) $options",
             "CREATE TABLE IF NOT EXISTS liddie_meta (
                 name VARCHAR(64) NOT NULL,
-                value VARCHAR(255) NOT NULL,
+                value TEXT NOT NULL,
                 PRIMARY KEY (name)
             ) $options",
         ];

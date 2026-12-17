@@ -5,12 +5,15 @@ declare(strict_types=1);
 namespace LiddieFOSSBilling;
 
 use LiddieFOSSBilling\Billing\InvoiceBilling;
+use LiddieFOSSBilling\Checkout\Minimums;
 use LiddieFOSSBilling\Config\GatewayConfig;
 use LiddieFOSSBilling\Config\GatewaySettingsStore;
 use LiddieFOSSBilling\Config\StoreIdentity;
 use LiddieFOSSBilling\Db\Database;
 use LiddieFOSSBilling\Store\EventStore;
 use LiddieFOSSBilling\Store\InvoiceOrderStore;
+use LiddieFOSSBilling\Vendor\Liddie\Http\CurlTransport;
+use LiddieFOSSBilling\Vendor\Liddie\Http\Transport;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Api\ApiFactory;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Api\LiddieApi;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\PluginCore;
@@ -31,6 +34,9 @@ final class LiddieGateway
     private readonly EventStore $events;
     private readonly StoreIdentity $identity;
     private readonly ApiFactory $apiFactory;
+    /** @var \Closure(): Transport */
+    private readonly \Closure $transport;
+    private ?Minimums $minimums = null;
     /** @var array<string, PluginCore> */
     private array $cores = [];
 
@@ -41,11 +47,19 @@ final class LiddieGateway
         private readonly Logger $logger,
         private readonly Clock $clock,
         ?ApiFactory $apiFactory = null,
+        ?\Closure $transport = null,
     ) {
         $this->orders = new InvoiceOrderStore($db, $billing, $clock, $config->gatewayId);
         $this->events = new EventStore($db, $clock);
         $this->identity = new StoreIdentity($db);
         $this->apiFactory = $apiFactory ?? new ApiFactory($clock);
+        $this->transport = $transport ?? static fn (): Transport => new CurlTransport();
+    }
+
+    /** The published and learned minimum payment of each coin (checkout picker). */
+    public function minimums(): Minimums
+    {
+        return $this->minimums ??= new Minimums($this->db, $this->clock, $this->transport, $this->config->environment, $this->logger());
     }
 
     /** The core, optionally for a checkout in which the payer picked $payCurrency. */
