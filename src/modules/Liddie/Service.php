@@ -48,6 +48,9 @@ class Service implements InjectionAwareInterface
                 'display_name' => __trans('Manage Liddie payments'),
                 'description' => __trans('Allows the staff member to test the connection, run the payment check and clear review flags.'),
             ],
+            // FOSSBilling's standard permission for the Settings action of the Extensions list,
+            // which opens the Liddie page (templates/admin/mod_liddie_settings.html.twig).
+            'manage_settings' => [],
         ];
     }
 
