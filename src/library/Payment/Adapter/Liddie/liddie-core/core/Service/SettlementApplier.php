@@ -164,15 +164,18 @@ final class SettlementApplier
     private function pending(Order $order, string $paymentId, Decision $decision, array $payment): ApplyResult
     {
         if (($payment['status'] ?? null) === 'PARTIALLY_PAID') {
-            $received = Decimal::field($payment, 'amountPaid') ?? '?';
-            $invoiced = Decimal::field($payment, 'amount') ?? '?';
+            $received = Decimal::field($payment, 'amountPaid');
+            $requested = Decimal::field($payment, 'amount');
+            // Remaining only when both figures are usable and received does not exceed the
+            // request: an inflated or missing read-back never prints a made-up remainder.
+            $remaining = $received !== null && $requested !== null ? Decimal::subtract($requested, $received) : null;
             $currency = self::currency($payment);
-            $this->noteOnce($order->id, sprintf('partial:%s:%s', $paymentId, $received), sprintf(
+            $this->noteOnce($order->id, sprintf('partial:%s:%s', $paymentId, $received ?? '?'), sprintf(
                 Terms::NOTE_PARTIALLY_PAID,
                 $paymentId,
-                $received,
-                $invoiced,
-                $currency,
+                self::figure($requested, $currency),
+                self::figure($received, $currency),
+                self::figure($remaining, $currency),
             ));
         }
 
@@ -191,6 +194,16 @@ final class SettlementApplier
         $currency = $payment['currency'] ?? null;
 
         return \is_string($currency) && preg_match('/^[A-Z0-9_]{2,20}$/D', $currency) === 1 ? $currency : '';
+    }
+
+    /** "0.25 LTC"; the bare amount without a valid coin; "?" without a usable amount. */
+    private static function figure(?string $amount, string $currency): string
+    {
+        if ($amount === null) {
+            return '?';
+        }
+
+        return $currency === '' ? $amount : $amount . ' ' . $currency;
     }
 
     /** A merchant note written once per key, for callers that are not applying a decision. */

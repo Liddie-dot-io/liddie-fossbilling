@@ -290,12 +290,24 @@ final class TextAndRendererTest extends TestCase
         self::assertMatchesRegularExpression('/class="alert alert-warning liddie-message" role="status">The payment was cancelled\. You can pay the invoice again\.<\/div>.*<form method="get"/s', $html);
     }
 
-    /** At 390px the client theme's floating "Top" button covered the network-fee sentence at the end of the card. */
-    public function testTheCardLeavesRoomForTheThemesTopButtonOnPhones(): void
+    /**
+     * At 390px the client theme's fixed "Top" link covered the coin list and the network-fee
+     * sentence before the payer scrolled. Every view of the card hides it below 992px, by the
+     * theme's own markup (a.position-fixed.btn[href="#top"]); wider screens keep it.
+     */
+    public function testEveryViewOfTheCardHidesTheThemesTopLinkOnNarrowScreens(): void
     {
-        $html = (new CheckoutRenderer('https://b.example/a/', 'https://b.example/p', '3.00', 'USD', false))->render(new CheckoutView(CheckoutView::CHOOSE, ['LTC']));
-
-        self::assertStringContainsString('@media (max-width:575.98px){.liddie-checkout{padding-bottom:4.5rem}}', $html);
+        $renderer = new CheckoutRenderer('https://b.example/a/', 'https://b.example/p', '3.00', 'USD', false);
+        $rule = "@media (max-width:991.98px){a.position-fixed.btn[href='#top']{display:none!important}}";
+        foreach ([
+            new CheckoutView(CheckoutView::CHOOSE, ['LTC']),
+            new CheckoutView(CheckoutView::CHOOSE, ['LTC'], null, 'The payment expired. You can pay the invoice again.', 'warning'),
+        ] as $view) {
+            $html = $renderer->render($view);
+            self::assertStringContainsString($rule, $html);
+            self::assertStringNotContainsString('href="#top"', $html, 'the card adds no such link of its own');
+        }
+        self::assertStringNotContainsString('padding-bottom:4.5rem', $renderer->render(new CheckoutView(CheckoutView::CHOOSE, ['LTC'])), 'no empty band under the card any more');
     }
 
     /** FB-V3: at 390px the header buttons of the admin page overflowed (flex-nowrap) and the page scrolled sideways. */

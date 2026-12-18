@@ -107,6 +107,21 @@ final class PaymentFlowTest extends TestCase
         self::assertStringContainsString('the Liddie module is not active', $this->h->log->dump());
     }
 
+    public function testAPartialPaymentWritesOneAdminNoteInTheRequestedReceivedRemainingWords(): void
+    {
+        $gateway = $this->h->gateway(['LTC', 'DOGE']);
+        $gateway->orders()->attachPayment('7', Fixtures::PAYMENT);
+        $partial = Fixtures::payment('PARTIALLY_PAID', ['amount' => 0.47966144, 'amountExact' => '0.47966144', 'amountPaid' => 0.23983072, 'amountPaidExact' => '0.23983072']);
+        $this->h->script([Fixtures::ok($partial), Fixtures::ok($partial)]);
+
+        // The return path reads the payment back and applies it (the core writes the note once).
+        $gateway->core()->returnHandler()->handle('7');
+        $gateway->core()->returnHandler()->handle('7');
+
+        $notes = array_map(static fn (array $r): string => \LiddieFOSSBilling\Db\Row::str($r['note']), $this->h->db->fetchAll('SELECT note FROM liddie_note WHERE invoice_id = 7'));
+        self::assertSame(['Liddie payment ' . Fixtures::PAYMENT . ' status: Partially paid. Requested: 0.47966144 LTC. Received: 0.23983072 LTC. Remaining: 0.23983072 LTC. The payer can still send the remaining amount.'], $notes);
+    }
+
     public function testAResumedPartialPaymentShowsWhatWasReceivedAndWhatIsDue(): void
     {
         $gateway = $this->h->gateway(['LTC', 'DOGE']);

@@ -135,8 +135,11 @@ final class Terms
      * its own; the others map onto the platform's statuses). Built from the status words, so
      * the back office and the payer read the same word: "Liddie: " names whose status it is
      * among the platform's other ones. One status covers expired and cancelled payments.
+     * A partial payment the payer can still complete is "Partially paid"; "Underpaid" is only
+     * the final short settlement (the payment ended with less than the total).
      */
     public const ORDER_STATE_AWAITING_PAYMENT = self::PAYMENT_METHOD_NAME . ': ' . self::STATUS_AWAITING_PAYMENT;
+    public const ORDER_STATE_PARTIALLY_PAID = self::PAYMENT_METHOD_NAME . ': ' . self::STATUS_PARTIALLY_PAID;
     public const ORDER_STATE_UNDERPAID = self::PAYMENT_METHOD_NAME . ': ' . self::STATUS_UNDERPAID;
     public const ORDER_STATE_UNDER_REVIEW = self::PAYMENT_METHOD_NAME . ': ' . self::STATUS_UNDER_REVIEW;
     public const ORDER_STATE_EXPIRED_OR_CANCELLED = self::PAYMENT_METHOD_NAME . ': ' . self::STATUS_EXPIRED . ' or cancelled';
@@ -159,8 +162,17 @@ final class Terms
     public const NOTE_REVIEW = 'Liddie payment %1$s needs review: %2$s. The order was not fulfilled automatically.';
     public const NOTE_EXPIRED = 'Liddie payment %1$s expired before it was fully paid. A late deposit can still settle it; the payer may also pay again.';
     public const NOTE_CANCELLED = 'Liddie payment %1$s was cancelled before it was paid.';
-    /** %2$s received so far, %3$s invoiced, %4$s the coin ticker (may be empty when the read-back is odd). */
-    public const NOTE_PARTIALLY_PAID = 'Liddie payment %1$s is partially paid: %2$s of %3$s %4$s received so far. Waiting for the rest.';
+    /**
+     * A partial payment the payer can still complete, in the words of the admin order panel
+     * rows (STATUS_PARTIALLY_PAID, REQUESTED, RECEIVED, REMAINING): never "x of y received so
+     * far". %2$s, %3$s and %4$s are figures with their coin ("0.4797 LTC"; the bare amount when
+     * the read-back names no valid coin, "?" when the read-back gives no usable amount).
+     * Example: "Liddie payment 6b23... status: Partially paid. Requested: 0.4797 LTC. Received:
+     * 0.2398 LTC. Remaining: 0.2399 LTC. The payer can still send the remaining amount."
+     */
+    public const NOTE_PARTIALLY_PAID = 'Liddie payment %1$s status: ' . self::STATUS_PARTIALLY_PAID . '. '
+        . self::REQUESTED . ': %2$s. ' . self::RECEIVED . ': %3$s. ' . self::REMAINING . ': %4$s. '
+        . 'The payer can still send the remaining amount.';
 
     /**
      * Every currency of the Liddie registry: ticker => [symbol, coin name, network, icon file
@@ -324,12 +336,13 @@ final class Terms
     /**
      * The order status names a platform creates, by the core OrderState family they stand for.
      *
-     * @return array{awaitingPayment: string, underpaid: string, underReview: string, expiredOrCancelled: string}
+     * @return array{awaitingPayment: string, partiallyPaid: string, underpaid: string, underReview: string, expiredOrCancelled: string}
      */
     public static function orderStateNames(): array
     {
         return [
             'awaitingPayment' => self::ORDER_STATE_AWAITING_PAYMENT,
+            'partiallyPaid' => self::ORDER_STATE_PARTIALLY_PAID,
             'underpaid' => self::ORDER_STATE_UNDERPAID,
             'underReview' => self::ORDER_STATE_UNDER_REVIEW,
             'expiredOrCancelled' => self::ORDER_STATE_EXPIRED_OR_CANCELLED,
