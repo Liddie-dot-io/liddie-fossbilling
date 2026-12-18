@@ -297,8 +297,15 @@ final class GlueTest extends TestCase
         $config = \Payment_Adapter_Liddie::getConfig();
         $description = (string) $config['description'];
 
-        self::assertStringContainsString('<style>@media (max-width:575.98px){#el-api_key::placeholder,#el-webhook_secret::placeholder,#el-test_api_key::placeholder,#el-test_webhook_secret::placeholder{color:transparent}}</style>', $description);
-        self::assertStringNotContainsString('#el-expires_in_minutes', $description);
+        $fields = ['api_key', 'webhook_secret', 'test_api_key', 'test_webhook_secret'];
+        $selectors = [];
+        foreach ($fields as $field) {
+            // FOSSBilling 0.8.9's gateway page (modules/Invoice mod_invoice_gateway) ids, and the theme macro's.
+            $selectors[] = '#gateway-config-' . $field . '::placeholder';
+            $selectors[] = '#el-' . $field . '::placeholder';
+        }
+        self::assertStringContainsString('<style>@media (max-width:575.98px){' . implode(',', $selectors) . '{color:transparent}}</style>', $description);
+        self::assertStringNotContainsString('expires_in_minutes', $description);
     }
 
     /** The lifetime is typed in minutes, with the core label, help and error (FB: was seconds). */

@@ -323,7 +323,13 @@ class Payment_Adapter_Liddie implements FOSSBilling\InjectionAwareInterface
      */
     private static function narrowFormStyle(): string
     {
-        $selectors = array_map(static fn (string $field): string => '#el-' . $field . '::placeholder', GatewayConfig::SECRET_FIELDS);
+        // The gateway page (Invoice module) names the fields "gateway-config-<name>", the
+        // theme's form macro "el-<name>": both are covered.
+        $selectors = [];
+        foreach (GatewayConfig::SECRET_FIELDS as $field) {
+            $selectors[] = '#gateway-config-' . $field . '::placeholder';
+            $selectors[] = '#el-' . $field . '::placeholder';
+        }
 
         return '<style>@media (max-width:575.98px){' . implode(',', $selectors) . '{color:transparent}}</style>';
     }
