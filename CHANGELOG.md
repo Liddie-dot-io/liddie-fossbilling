@@ -8,7 +8,7 @@ All notable changes to Liddie for FOSSBilling are documented here. The format fo
 
 ### Changed
 
-- Bundles Liddie plugin core 53ecafb (after 1d5d13f). Every below-minimum sentence closes with "Please
+- Bundles Liddie plugin core f6cc9f8 (after 1d5d13f). Every below-minimum sentence closes with "Please
   choose another payment method." like the currency and amount refusals.
 - The payment lifetime is set in minutes (1 to 2880, empty for the Liddie default), with
   the core label "Payment lifetime (minutes)", help and error (`Terms::PAYMENT_LIFETIME_*`),
@@ -24,7 +24,7 @@ All notable changes to Liddie for FOSSBilling are documented here. The format fo
   the coin list and the network-fee sentence before the payer scrolled. It replaces the
   empty band the card reserved at its end, which only helped after scrolling to the bottom.
 - The partial-payment admin note speaks in the Requested / Received / Remaining words (core
-  53ecafb `Terms::NOTE_PARTIALLY_PAID`): "Liddie payment ... status: Partially paid.
+  f6cc9f8 `Terms::NOTE_PARTIALLY_PAID`): "Liddie payment ... status: Partially paid.
   Requested: ... Received: ... Remaining: ... The payer can still send the remaining
   amount." instead of "x of y received so far. Waiting for the rest.".
 - On a phone-width screen the four key fields of the gateway settings no longer show

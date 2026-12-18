@@ -74,7 +74,7 @@
         "core/Service/Reconciler.php": "e942e05d8fc61a6fc8cbb6a34ed646a802bfa366b014d17d0da5960e71859b28",
         "core/Service/ReturnHandler.php": "79c97fc35584b15f85d7d466c765bd1c2853e8c75ddd05a75e3f488c683f6048",
         "core/Service/ReturnUrlPolicy.php": "98a05dded9d367ecc5422fae2f51019e8bf60a142d9ba9d90e122223793c693b",
-        "core/Service/SettlementApplier.php": "2ff80ce5e57ebe954c2087d951a99a5bba5735629e570b652599feda36377216",
+        "core/Service/SettlementApplier.php": "9cdfbd77527acd63d769030d20a9c5e47db8fd2cf1a2943fc40e5f667440a442",
         "core/Service/WebhookHandler.php": "b95d8b65cc0c1ad0d4cc89db13e3f26bc69588f2a7b7dee5eb8b197babc8a6aa",
         "core/Service/WebhookResponse.php": "74ac3f12f700a1f9ea92b7146e368b929c2c56e7f8744e525fca02b4ec90362b",
         "core/Settings/PaymentLifetime.php": "6ece51aafdbc1364494ff058d67daa78160a8498bdf3aadbd88ab76e241b8711",

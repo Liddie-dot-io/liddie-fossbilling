@@ -168,7 +168,7 @@ final class SettlementApplier
             $requested = Decimal::field($payment, 'amount');
             // Remaining only when both figures are usable and received does not exceed the
             // request: an inflated or missing read-back never prints a made-up remainder.
-            $remaining = $received !== null && $requested !== null ? Decimal::subtract($requested, $received) : null;
+            $remaining = $received !== null && $requested !== null ? self::sameScale(Decimal::subtract($requested, $received), $requested, $received) : null;
             $currency = self::currency($payment);
             $this->noteOnce($order->id, sprintf('partial:%s:%s', $paymentId, $received ?? '?'), sprintf(
                 Terms::NOTE_PARTIALLY_PAID,
@@ -194,6 +194,24 @@ final class SettlementApplier
         $currency = $payment['currency'] ?? null;
 
         return \is_string($currency) && preg_match('/^[A-Z0-9_]{2,20}$/D', $currency) === 1 ? $currency : '';
+    }
+
+    /**
+     * Remaining written with as many decimals as the longer of Requested and Received, so the
+     * three figures of the note line up ("0.22397510", never "0.2239751" under "0.22397509").
+     */
+    private static function sameScale(?string $amount, string ...$others): ?string
+    {
+        if ($amount === null) {
+            return null;
+        }
+        $scale = 0;
+        foreach ($others as $other) {
+            $scale = max($scale, \strlen(explode('.', $other, 2)[1] ?? ''));
+        }
+        [$integer, $fraction] = array_pad(explode('.', $amount, 2), 2, '');
+
+        return $scale === 0 ? $integer : $integer . '.' . str_pad($fraction, $scale, '0');
     }
 
     /** "0.25 LTC"; the bare amount without a valid coin; "?" without a usable amount. */
