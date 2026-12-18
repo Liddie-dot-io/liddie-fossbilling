@@ -88,6 +88,78 @@ final class ReadBackDecision
         };
     }
 
+    /** Payment statuses that end a payment without a settlement. */
+    public const ENDED_STATUSES = ['EXPIRED', 'CANCELLED', 'FAILED'];
+
+    /**
+     * An ended payment (EXPIRED, CANCELLED or FAILED) that received money is never a clean
+     * expiry: a new payment for the full total would let the payer pay twice. Returns the
+     * decision that replaces Expired or Cancelled, or null for a clean end.
+     *
+     * Every source is treated as possibly lying (zero-trust): money counts as received when
+     * the read-back OR the signed delivery shows a positive amount, or when an earlier
+     * read-back of this payment did ($receivedBefore), so a stale "0" or a missing amount
+     * after a partial deposit reads as unknown, never as nothing. Nothing here ever pays an
+     * order: the result is Underpaid (held, the merchant decides) or Review when the ended
+     * payment claims to have received the whole amount (a contradiction a person must check).
+     *
+     * @param array<string, mixed> $payment The read-back.
+     * @param array<string, mixed> $signedPayload The verified webhook body, [] off the webhook path.
+     */
+    public static function endedWithMoney(array $payment, bool $receivedBefore, array $signedPayload = []): ?Decision
+    {
+        $status = $payment['status'] ?? null;
+        if (!\in_array($status, self::ENDED_STATUSES, true)) {
+            return null;
+        }
+        $received = self::largestReceived($payment);
+        $signed = self::largestReceived($signedPayload);
+        if ($received === null && $signed === null && !$receivedBefore) {
+            return null;
+        }
+        $word = match ($status) {
+            'EXPIRED' => 'expired',
+            'FAILED' => 'failed',
+            default => 'was cancelled',
+        };
+        $currency = self::currency($payment);
+        $invoiced = Decimal::field($payment, 'amount');
+        foreach ([$received, $signed] as $claimed) {
+            if ($claimed !== null && $invoiced !== null && Decimal::compare($claimed, $invoiced) >= 0) {
+                return new Decision(Outcome::Review, sprintf(
+                    'the payment %s but reports Requested: %s, Received: %s',
+                    $word,
+                    trim($invoiced . ' ' . $currency),
+                    trim($claimed . ' ' . $currency),
+                ));
+            }
+        }
+
+        // No figure in the reason: it keys the note, so a read that later loses the amount
+        // (stale "0", missing) does not write a second note.
+        return new Decision(Outcome::Underpaid, sprintf('the payment %s after part of the amount was received', $word));
+    }
+
+    /**
+     * The largest positive amount received that a body claims, from the exact string twin
+     * AND the JSON number: when the two disagree (one says "0", the other 0.3) the money
+     * counts. Null when neither is a positive amount.
+     *
+     * @param array<array-key, mixed> $body
+     */
+    public static function largestReceived(array $body): ?string
+    {
+        $largest = null;
+        $exact = $body['amountPaidExact'] ?? null;
+        foreach ([\is_string($exact) && Decimal::isPlainDecimal($exact) ? Decimal::normalize($exact) : null, Decimal::fromJsonNumber($body['amountPaid'] ?? null)] as $amount) {
+            if ($amount !== null && Decimal::isPositive($amount) && ($largest === null || Decimal::compare($amount, $largest) > 0)) {
+                $largest = $amount;
+            }
+        }
+
+        return $largest;
+    }
+
     /**
      * Whether the read-back received amount covers the invoiced amount, allowing only
      * rounding dust (ROUNDING_DUST_PERCENT). Missing or malformed amounts do not cover it.

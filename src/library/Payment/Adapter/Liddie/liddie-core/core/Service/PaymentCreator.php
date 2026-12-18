@@ -100,6 +100,11 @@ final class PaymentCreator
                 if ($existing !== null) {
                     return $existing;
                 }
+                if ($this->applier->receivedForOrder($order)) {
+                    // An earlier attempt received money: the merchant decides, the payer is never
+                    // asked for the full total again.
+                    throw new PaymentCreationFailed(PaymentCreationFailed::ORDER_NOT_PAYABLE, 'Money was already received for this order');
+                }
             }
 
             return $this->createFresh($api, $order, $urls, $settings);
@@ -127,7 +132,16 @@ final class PaymentCreator
             return CheckoutResult::alreadySettled($paymentId, $decision->outcome);
         }
         if (!\in_array($status, self::OPEN_STATUSES, true)) {
-            return null; // EXPIRED, CANCELLED or FAILED: a new attempt.
+            // EXPIRED, CANCELLED or FAILED. One that received money (this read or any earlier
+            // one) is held, never followed by a new attempt for the full total.
+            if (ReadBackDecision::largestReceived($payment) !== null || $this->applier->receivedForOrder(new Order($order->id, $order->reference, $order->amount, $order->currency, $order->state, [$paymentId]))) {
+                $decision = $mismatch === null ? ReadBackDecision::decide($payment) : new Decision(Outcome::Review, $mismatch);
+                $result = $this->applier->apply($order, $paymentId, $decision, $payment);
+
+                return CheckoutResult::alreadySettled($paymentId, $result->decision->outcome);
+            }
+
+            return null; // Ended with nothing received: a new attempt.
         }
         if ($mismatch === null) {
             $current = self::ticker($payment['currency'] ?? null);
@@ -238,6 +252,9 @@ final class PaymentCreator
         $existing = $this->tryExisting($api, $reloaded, $result->paymentId, $settings);
         if ($existing !== null) {
             return $existing;
+        }
+        if ($this->applier->receivedForOrder($reloaded)) {
+            throw new PaymentCreationFailed(PaymentCreationFailed::ORDER_NOT_PAYABLE, 'Money was already received for this order');
         }
         [$next, $nextPayment] = $this->create($api, $reloaded, $urls, $settings);
         if ($this->isClosed($nextPayment)) {

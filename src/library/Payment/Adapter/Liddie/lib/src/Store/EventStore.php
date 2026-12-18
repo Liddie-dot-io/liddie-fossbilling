@@ -11,9 +11,10 @@ use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Port\Clock;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Port\ProcessedEvents;
 
 /**
- * Keys of the merchant notes already written, and of signed webhook deliveries already
- * handled (core replay guard, keys "delivery:<sha256>"), in liddie_event (primary key +
- * INSERT IGNORE).
+ * Keys of the merchant notes already written, of signed webhook deliveries already
+ * handled (core replay guard, keys "delivery:<sha256>") and of the payments that once
+ * showed money received (core marker "liddie:<invoice>:received:<payment>"), in
+ * liddie_event (primary key + INSERT IGNORE).
  */
 final class EventStore implements ProcessedEvents
 {
@@ -32,6 +33,22 @@ final class EventStore implements ProcessedEvents
             $this->db->insertIgnore() . ' INTO liddie_event (event_key, created_at) VALUES (?, ?)',
             [$key, $this->clock->now()->setTimezone(new \DateTimeZone('UTC'))->format('Y-m-d H:i:s')],
         ) === 1;
+    }
+
+    /**
+     * Whether the key is recorded, without recording it (the core's marker
+     * "liddie:<invoice>:received:<payment>": a read once showed money received). A database
+     * failure is thrown (PDOException or RuntimeException from the Database), never read as
+     * "not recorded": an unanswered question must never turn an ended payment with money
+     * into a clean expiry.
+     */
+    public function has(string $key): bool
+    {
+        if ($key === '' || \strlen($key) > 200) {
+            throw new \InvalidArgumentException('Event keys are 1-200 characters');
+        }
+
+        return $this->db->fetchRow('SELECT event_key FROM liddie_event WHERE event_key = ?', [$key]) !== null;
     }
 
     public function forget(string $key): void

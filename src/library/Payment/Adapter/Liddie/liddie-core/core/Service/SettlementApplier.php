@@ -22,7 +22,11 @@ use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Support\Decimal;
  * - Fulfil: OrderStore::markPaid() (compare-and-set). Only the call that made the change
  *   reports markedPaid; a concurrent or replayed delivery is a no-op.
  * - Underpaid / Review: OrderStore::holdForReview() and a merchant note. Never paid.
- * - Expired / Cancelled: a note. When the store implements ClosesUnpaidOrders and the
+ * - Expired / Cancelled after money was received (ReadBackDecision::endedWithMoney(): the
+ *   read-back, the signed delivery or any earlier read showed a positive amount): Underpaid,
+ *   or Review when the ended payment claims the whole amount. Never a clean end, so the
+ *   payer is never offered a new payment for the full total.
+ * - Expired / Cancelled with nothing ever received: a note. When the store implements ClosesUnpaidOrders and the
  *   read-back shows the order's latest payment ended with exactly nothing received, the
  *   order is also closed; it stays payable (a late deposit can still settle it).
  * - A settled payment the order cannot take (already paid by another payment, or no
@@ -37,16 +41,20 @@ final class SettlementApplier
     ) {
     }
 
-    /** @param array<string, mixed> $payment */
-    public function apply(Order $order, string $paymentId, Decision $decision, array $payment): ApplyResult
+    /**
+     * @param array<string, mixed> $payment The read-back.
+     * @param array<string, mixed> $signedPayload The verified webhook body, [] off the webhook path.
+     */
+    public function apply(Order $order, string $paymentId, Decision $decision, array $payment, array $signedPayload = []): ApplyResult
     {
+        $receivedBefore = $this->rememberReceipt($order->id, $paymentId, $payment, $signedPayload);
+        if ($decision->outcome === Outcome::Expired || $decision->outcome === Outcome::Cancelled) {
+            // An ended payment that received money is never a clean end: no full-total pay-again.
+            $decision = ReadBackDecision::endedWithMoney($payment, $receivedBefore, $signedPayload) ?? $decision;
+        }
         $result = match ($decision->outcome) {
             Outcome::Fulfil => $this->fulfil($order, $paymentId, $decision, $payment),
-            Outcome::Underpaid => $this->hold($order, $paymentId, $decision, sprintf(
-                Terms::NOTE_UNDERPAID,
-                $paymentId,
-                $decision->reason,
-            )),
+            Outcome::Underpaid => $this->hold($order, $paymentId, $decision, $this->underpaidNote($paymentId, $payment)),
             Outcome::Review => $this->hold($order, $paymentId, $decision, sprintf(
                 Terms::NOTE_REVIEW,
                 $paymentId,
@@ -55,15 +63,85 @@ final class SettlementApplier
             Outcome::Expired => $this->noteOnly($order, $paymentId, $decision, sprintf(
                 Terms::NOTE_EXPIRED,
                 $paymentId,
-            ), $payment),
+            ), $payment, $receivedBefore),
             Outcome::Cancelled => $this->noteOnly($order, $paymentId, $decision, sprintf(
                 Terms::NOTE_CANCELLED,
                 $paymentId,
-            ), $payment),
+            ), $payment, $receivedBefore),
             Outcome::Pending => $this->pending($order, $paymentId, $decision, $payment),
         };
 
         return $result->withPaymentStatus($payment['status'] ?? null);
+    }
+
+    /**
+     * Whether any read of this payment ever showed money received. A positive amount on the
+     * read-back or the signed delivery is remembered durably (ProcessedEvents), so a later
+     * read that lost it (stale "0", missing field) cannot turn the payment into a clean end.
+     * Returns what was known BEFORE this call, the current read included.
+     *
+     * @param array<string, mixed> $payment
+     * @param array<string, mixed> $signedPayload
+     */
+    private function rememberReceipt(string $orderId, string $paymentId, array $payment, array $signedPayload): bool
+    {
+        $key = self::eventKey($orderId, sprintf('received:%s', $paymentId));
+        $seen = $this->events->has($key);
+        if (ReadBackDecision::largestReceived($payment) !== null || ReadBackDecision::largestReceived($signedPayload) !== null) {
+            if (!$seen) {
+                $this->events->remember($key);
+            }
+
+            return true;
+        }
+
+        return $seen;
+    }
+
+    /**
+     * Whether any read of any payment attached to the order ever showed money received (the
+     * durable markers). A store must never offer a new payment for the full total, nor close
+     * the order, while this is true.
+     */
+    public function receivedForOrder(Order $order): bool
+    {
+        foreach ($order->paymentIds as $paymentId) {
+            if ($this->events->has(self::eventKey($order->id, sprintf('received:%s', $paymentId)))) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * The Underpaid note in the panel words: settled short (NOTE_UNDERPAID), or ended after a
+     * partial deposit (NOTE_UNDERPAID_ENDED). A zero or missing Received on an ended payment
+     * prints "?": the hold came from an earlier read that showed money.
+     *
+     * @param array<string, mixed> $payment
+     */
+    private function underpaidNote(string $paymentId, array $payment): string
+    {
+        $status = $payment['status'] ?? null;
+        $ended = \in_array($status, ReadBackDecision::ENDED_STATUSES, true);
+        $currency = self::currency($payment);
+        $requested = Decimal::field($payment, 'amount');
+        $received = Decimal::field($payment, 'amountPaid');
+        if ($ended && $received !== null && !Decimal::isPositive($received)) {
+            $received = null;
+        }
+        $remaining = $received !== null && $requested !== null ? self::sameScale(Decimal::subtract($requested, $received), $requested, $received) : null;
+        $figures = [self::figure($requested, $currency), self::figure($received, $currency), self::figure($remaining, $currency)];
+        if (!$ended) {
+            return sprintf(Terms::NOTE_UNDERPAID, $paymentId, ...$figures);
+        }
+
+        return sprintf(
+            Terms::NOTE_UNDERPAID_ENDED,
+            $paymentId,
+            ...[...$figures, $status === 'EXPIRED' ? Terms::STATUS_EXPIRED : Terms::STATUS_CANCELLED],
+        );
     }
 
     /** @param array<string, mixed> $payment */
@@ -128,10 +206,10 @@ final class SettlementApplier
     }
 
     /** @param array<string, mixed> $payment */
-    private function noteOnly(Order $order, string $paymentId, Decision $decision, string $note, array $payment): ApplyResult
+    private function noteOnly(Order $order, string $paymentId, Decision $decision, string $note, array $payment, bool $receivedBefore): ApplyResult
     {
         $this->noteOnce($order->id, sprintf('%s:%s', $decision->outcome->value, $paymentId), $note);
-        if ($this->orders instanceof ClosesUnpaidOrders && self::endedUnpaid($order, $paymentId, $payment)) {
+        if ($this->orders instanceof ClosesUnpaidOrders && !$receivedBefore && self::endedUnpaid($order, $paymentId, $payment) && !$this->receivedForOrder($order)) {
             if ($this->orders->closeUnpaid($order->id, $paymentId, $decision->outcome === Outcome::Expired)) {
                 $this->logger->log('info', 'Closed an order whose payment ended unpaid', ['orderId' => $order->id, 'paymentId' => $paymentId, 'outcome' => $decision->outcome->value]);
             }
@@ -230,12 +308,17 @@ final class SettlementApplier
         $this->noteOnce($orderId, $key, $note);
     }
 
-    private function noteOnce(string $orderId, string $key, string $note): void
+    /** The ProcessedEvents key of an order-scoped event (at most 200 characters). */
+    private static function eventKey(string $orderId, string $key): string
     {
         $key = 'liddie:' . $orderId . ':' . $key;
-        if (\strlen($key) > 200) {
-            $key = 'liddie:' . hash('sha256', $key);
-        }
+
+        return \strlen($key) > 200 ? 'liddie:' . hash('sha256', $key) : $key;
+    }
+
+    private function noteOnce(string $orderId, string $key, string $note): void
+    {
+        $key = self::eventKey($orderId, $key);
         if (!$this->events->remember($key)) {
             return;
         }

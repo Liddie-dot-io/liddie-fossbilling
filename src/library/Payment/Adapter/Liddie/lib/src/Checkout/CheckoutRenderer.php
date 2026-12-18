@@ -52,7 +52,9 @@ final class CheckoutRenderer
 
         if ($view->message !== null) {
             $html .= '<div class="alert alert-' . self::e($view->tone ?? 'info') . ' liddie-message" role="' . ($view->kind === CheckoutView::REFUSED ? 'alert' : 'status') . '">'
-                . self::e($view->message) . '</div>';
+                . ($view->kind === CheckoutView::STATUS && $view->label !== null ? '<strong class="liddie-status-label">' . self::e($view->label) . '</strong>' : '')
+                . self::e($view->message)
+                . ($view->kind === CheckoutView::STATUS ? self::figures($view->figures) : '') . '</div>';
         }
 
         $html .= match ($view->kind) {
@@ -232,6 +234,7 @@ final class CheckoutRenderer
             . '.liddie-total strong{font-size:1.15rem}'
             . '.liddie-test-mode{display:inline-block;margin:0 0 1rem;padding:.25rem .6rem;font-size:.85rem;font-weight:600;border:1px solid var(--bs-warning-border-subtle,#ffe69c);border-radius:var(--bs-border-radius,.375rem);color:var(--bs-warning-text-emphasis,#664d03);background-color:var(--bs-warning-bg-subtle,#fff3cd)}'
             . '.liddie-intro{margin-bottom:.75rem}'
+            . '.liddie-status-label{display:block;margin-bottom:.25rem}'
             . '.liddie-figures{margin:.6rem 0 0;display:grid;gap:.2rem}'
             . '.liddie-figures>div{display:flex;flex-wrap:wrap;justify-content:space-between;gap:0 1rem}'
             . '.liddie-figures dt{font-weight:400;margin:0}'

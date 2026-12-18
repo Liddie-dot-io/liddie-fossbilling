@@ -95,6 +95,9 @@ final class Dashboard
      * the settlement notes the core recorded for that payment (event keys
      * liddie:<invoice>:<outcome>:<payment>). A local read: no Liddie request on the admin page.
      * A full settlement wins over an earlier expiry (a late deposit settles an expired payment).
+     * An Underpaid hold of any payment of the invoice (core key liddie:<invoice>:underpaid:<payment>:...,
+     * also written when a payment ended after part of the amount was received) wins over every
+     * state but a settlement of the latest payment.
      * A row flagged for review without a core outcome (a payment that settled on an invoice
      * FOSSBilling had already closed, so it was not credited) is under review, not awaiting payment.
      *
@@ -106,14 +109,19 @@ final class Dashboard
             return CustomerStatus::Paid;
         }
         $outcomes = [];
-        if ($paymentId !== null) {
-            $prefix = 'liddie:' . $invoiceId . ':';
-            foreach ($eventKeys as $key) {
-                $parts = str_starts_with($key, $prefix) ? explode(':', substr($key, \strlen($prefix))) : [];
-                if (($parts[1] ?? null) === $paymentId) {
-                    $outcomes[$parts[0]] = true;
-                }
+        $anyUnderpaid = false;
+        $prefix = 'liddie:' . $invoiceId . ':';
+        foreach ($eventKeys as $key) {
+            $parts = str_starts_with($key, $prefix) ? explode(':', substr($key, \strlen($prefix))) : [];
+            $anyUnderpaid = $anyUnderpaid || (($parts[0] ?? null) === 'underpaid' && isset($parts[1]));
+            if ($paymentId !== null && ($parts[1] ?? null) === $paymentId) {
+                $outcomes[$parts[0]] = true;
             }
+        }
+        if ($anyUnderpaid && !isset($outcomes['paid']) && !isset($outcomes['orphan']) && !isset($outcomes['extra'])) {
+            // A payment of the invoice was held as Underpaid (settled short, or ended after part
+            // of the amount was received): that stays the state even when a later payment exists.
+            return CustomerStatus::Underpaid;
         }
         foreach ([
             'paid' => CustomerStatus::Paid,

@@ -55,8 +55,10 @@ final class ReturnHandler
         } catch (ApiFailure $e) {
             // The payer is told it is still being confirmed; the webhook and the reconcile will settle it.
             $this->logger->log('warning', 'Return page: could not read the payment back: ' . $e->getMessage(), ['orderId' => $orderId, 'kind' => $e->kind->value]);
+            // A newer settled attempt is applied even when an older read fails.
+            $reloaded = $this->orders->find($orderId);
 
-            return CustomerStatus::Processing;
+            return $reloaded !== null && $reloaded->state === OrderState::Paid ? CustomerStatus::Paid : CustomerStatus::Processing;
         }
 
         $reloaded = $this->orders->find($orderId);

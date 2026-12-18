@@ -200,5 +200,30 @@ $check(
     'invoice edited before the credit: not credited, released for review, invoice still unpaid',
 );
 
+// 11. The core's "money was received" marker on MariaDB: has() reads without recording, and an
+// ended payment with money is held through the core applier (never paid, never a clean expiry).
+$events = new LiddieFOSSBilling\Store\EventStore($db, new SystemClock());
+$endedInvoice = $newInvoice('49.90');
+$endedPayment = $syntheticPaymentId();
+$store($db)->attachPayment((string) $endedInvoice, $endedPayment);
+$marker = 'liddie:' . $endedInvoice . ':received:' . $endedPayment;
+$check(!$events->has($marker) && !$events->has($marker), 'has(): an absent key reads false and records nothing');
+$applier = new LiddieFOSSBilling\Vendor\Liddie\PluginCore\Service\SettlementApplier($store($db), $events, new LiddieFOSSBilling\Log\FossLogger($di['logger']));
+$order = $store($db)->find((string) $endedInvoice);
+$endedRead = ['_id' => $endedPayment, 'status' => 'EXPIRED', 'currency' => 'LTC', 'amount' => 0.5, 'amountExact' => '0.5', 'amountPaid' => 0.2, 'amountPaidExact' => '0.2'];
+$result = $order === null ? null : $applier->apply($order, $endedPayment, LiddieFOSSBilling\Vendor\Liddie\PluginCore\Service\ReadBackDecision::decide($endedRead), $endedRead);
+$row = $db->fetchRow('SELECT state, needs_review, paid_transitions FROM liddie_invoice WHERE invoice_id = ?', [$endedInvoice]);
+$note = (string) $di['dbal']->fetchOne('SELECT note FROM liddie_note WHERE invoice_id = ? ORDER BY id DESC LIMIT 1', [$endedInvoice]);
+$check(
+    $result !== null && $result->decision->outcome === LiddieFOSSBilling\Vendor\Liddie\PluginCore\Domain\Outcome::Underpaid
+        && $events->has($marker) && ($row['state'] ?? null) === 'on_hold' && (int) ($row['needs_review'] ?? 0) === 1 && (int) ($row['paid_transitions'] ?? 1) === 0
+        && $credits($endedInvoice) === 0 && str_contains($note, 'Underpaid (Expired after part of the amount was received). Requested: 0.5 LTC. Received: 0.2 LTC. Remaining: 0.3 LTC.'),
+    'ended payment with money: held as Underpaid with the figures, marker recorded, no credit',
+);
+// A later read that lost the amount (stale zero) still holds it: the marker answers.
+$stale = ['amountPaid' => 0, 'amountPaidExact' => '0'] + $endedRead;
+$again = $order === null ? null : $applier->apply($order, $endedPayment, LiddieFOSSBilling\Vendor\Liddie\PluginCore\Service\ReadBackDecision::decide($stale), $stale);
+$check($again !== null && $again->decision->outcome === LiddieFOSSBilling\Vendor\Liddie\PluginCore\Domain\Outcome::Underpaid && $credits($endedInvoice) === 0, 'ended payment, later stale zero: still Underpaid, no credit');
+
 echo $failures === 0 ? "ALL PASSED\n" : $failures . " FAILED\n";
 exit($failures === 0 ? 0 : 1);

@@ -41,7 +41,9 @@ as Liddie confirms the payment.
   gateways.
 - A lost notification is recovered by the return from the checkout and by a payment check
   on every cron run.
-- Underpaid payments and repeat deposits are held for review in Extensions > Liddie.
+- Underpaid payments (also one that expired after part of the amount was received) and repeat
+  deposits are held for review in Extensions > Liddie; the client is never asked to pay the
+  full total again.
 - Clear messages for the client, including the minimum payment amount of each currency.
 - Sandbox mode with separate keys, connection test, and a `liddie:reconcile` console
   command.

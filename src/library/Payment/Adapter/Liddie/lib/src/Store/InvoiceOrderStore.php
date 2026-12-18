@@ -187,6 +187,7 @@ final class InvoiceOrderStore implements OrderStore
 
     private const INVOICE_WORDING = [
         'The order was not fulfilled: review it' => 'The invoice was not marked as paid: review it',
+        'The order was not fulfilled and the payer is not asked to pay the full total again: review it' => 'The invoice was not marked as paid and the payer is not asked to pay the full total again: review it',
         'The order was not fulfilled automatically.' => 'The invoice was not marked as paid automatically.',
         'The order is marked as paid.' => 'The invoice is marked as paid.',
         'for this order, which another payment already paid' => 'for this invoice, which another payment already paid',

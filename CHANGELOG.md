@@ -6,6 +6,44 @@ All notable changes to Liddie for FOSSBilling are documented here. The format fo
 
 ## [Unreleased]
 
+### Fixed
+
+- A payment that ended (expired, cancelled or failed) after part of the amount was received
+  was applied as a clean expiry: the invoice stayed payable and the payment page offered a
+  new payment for the FULL total, so the payer could pay twice. With core ad54105 the invoice
+  is held as Underpaid (Under review when the ended payment claims the whole amount), never
+  paid, with the admin note "Liddie payment ... status: Underpaid (Expired after part of the
+  amount was received). Requested: ... Received: ... Remaining: ...". The payment page never
+  offers a coin picker, Continue to payment or a pay-again link once any payment of the
+  invoice ended with money received, or while the invoice is held for review, on the return
+  and on the plain link alike, from the stored records when Liddie cannot be read: it shows
+  the status word "Underpaid", the core sentence "Your payment was received but it is less
+  than the invoice total. Support will contact you." and the Received / Remaining figures.
+  Zero-trust: money counts as received when the core marker, a partial-payment note or the
+  read shows it, so a later read with a stale "0", a missing or a malformed amount never
+  clears it; an inflated amount (the whole amount on an ended payment) is Under review with
+  no figures; a read naming another payment is never used; when the state of the latest
+  payment with money cannot be read, no payment step is offered. A core refusal of a new
+  attempt (`ORDER_NOT_PAYABLE`) or an ended attempt the core applied instead of a new one
+  (`alreadySettled`) shows the same status view.
+- The admin list shows "Underpaid" for an invoice when any of its payments was held
+  underpaid, also when a later payment exists, unless the latest payment settled.
+
+### Changed
+
+- Bundles Liddie plugin core ad54105 (after f6cc9f8): `ProcessedEvents::has()` is implemented by
+  `EventStore` (a read of `liddie_event` that records nothing and throws when the database
+  cannot answer, never "not recorded"). `Terms::NOTE_UNDERPAID` speaks in the Requested /
+  Received / Remaining words ("Liddie payment ... status: Underpaid. Requested: ... Received:
+  ... Remaining: ... The invoice was not marked as paid: review it, then refund the payer or
+  ask for the remaining amount."), never "settled underpaid (received x of y)"; the invoice
+  wording of `NOTE_UNDERPAID_ENDED` is mapped as well. The webhook transaction note of an
+  underpaid payment reads "received less than the invoice total (Underpaid)" instead of "less
+  than the amount due".
+- Invoices already sitting on a payment that ended with money are held by the scheduled
+  check: it reads every pending or held invoice with a Liddie payment created in the last
+  14 days (core lookback). Older ones are not read again; the payment page still refuses a
+  new payment for them when a partial-payment note was recorded.
 ### Changed
 
 - Bundles Liddie plugin core f6cc9f8 (after 1d5d13f). Every below-minimum sentence closes with "Please

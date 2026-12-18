@@ -99,7 +99,7 @@ final class IpnProcessor
 
         return match ($outcome) {
             Outcome::Fulfil => sprintf('payment confirmed by Liddie%s after reading it back with your API key. %s', $total, $this->appliedNote($invoiceId)),
-            Outcome::Underpaid => sprintf('Liddie received less than the amount due%s. The invoice stays unpaid and is flagged for review.', $total),
+            Outcome::Underpaid => sprintf('the Liddie payment%s received less than the invoice total (Underpaid). The invoice stays unpaid and is flagged for review; the payer is not asked to pay the full total again.', $total),
             Outcome::Review => sprintf('the Liddie payment%s needs review. The invoice stays unpaid; see the Liddie page under Extensions.', $total),
             Outcome::Expired => sprintf('the Liddie payment%s expired without being paid. The invoice stays unpaid.', $total),
             Outcome::Cancelled => sprintf('the Liddie payment%s was cancelled. The invoice stays unpaid.', $total),

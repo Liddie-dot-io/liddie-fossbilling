@@ -28,8 +28,10 @@ final class CheckoutView
      * @param string|null $notice For REDIRECT: something the payer must read before paying (a partial
      *     payment, a replaced payment). The page is then never redirected automatically.
      * @param list<string> $blocked Coins that cannot be picked (certainly below their minimum, or just refused).
-     * @param list<array{0: string, 1: string}> $figures For REDIRECT with a partial payment: label and value rows
-     *     ("Received", "Remaining") shown under the notice.
+     * @param list<array{0: string, 1: string}> $figures For REDIRECT with a partial payment, or STATUS of a payment
+     *     that received less than the invoice total: label and value rows ("Received", "Remaining")
+     *     shown under the notice or the status sentence.
+     * @param string|null $label For STATUS: the core status word of the payment ("Underpaid"), shown above the sentence.
      */
     public function __construct(
         public readonly string $kind,
@@ -46,6 +48,7 @@ final class CheckoutView
         public readonly ?string $notice = null,
         public readonly array $blocked = [],
         public readonly array $figures = [],
+        public readonly ?string $label = null,
     ) {
     }
 

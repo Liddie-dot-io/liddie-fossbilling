@@ -10,6 +10,7 @@ use LiddieFOSSBilling\Store\InvoiceOrderStore;
 use LiddieFOSSBilling\Tests\Fake\Fixtures;
 use LiddieFOSSBilling\Tests\Fake\Harness;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Domain\OrderState;
+use LiddieFOSSBilling\Vendor\Liddie\PluginCore\I18n\Terms;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -253,10 +254,18 @@ final class InvoiceOrderStoreTest extends TestCase
 
     public function testCoreNotesAreWrittenInInvoiceWords(): void
     {
+        $underpaid = sprintf(Terms::NOTE_UNDERPAID, Fixtures::PAYMENT, '0.4 LTC', '0.2 LTC', '0.2 LTC');
         self::assertSame(
-            'Liddie payment 6a0000000000000000000001 settled underpaid (received 0.2 of 0.4 LTC). The invoice was not marked as paid: review it, then refund the payer or ask for the difference.',
-            InvoiceOrderStore::invoiceWording('Liddie payment 6a0000000000000000000001 settled underpaid (received 0.2 of 0.4 LTC). The order was not fulfilled: review it, then refund the payer or ask for the difference.'),
+            'Liddie payment 6a0000000000000000000001 status: Underpaid. Requested: 0.4 LTC. Received: 0.2 LTC. Remaining: 0.2 LTC. The invoice was not marked as paid: review it, then refund the payer or ask for the remaining amount.',
+            InvoiceOrderStore::invoiceWording($underpaid),
         );
+        $ended = sprintf(Terms::NOTE_UNDERPAID_ENDED, Fixtures::PAYMENT, '0.5 LTC', '0.2 LTC', '0.3 LTC', Terms::STATUS_EXPIRED);
+        self::assertSame(
+            'Liddie payment 6a0000000000000000000001 status: Underpaid (Expired after part of the amount was received). Requested: 0.5 LTC. Received: 0.2 LTC. Remaining: 0.3 LTC. The invoice was not marked as paid and the payer is not asked to pay the full total again: review it, then refund the payer or ask for the remaining amount.',
+            InvoiceOrderStore::invoiceWording($ended),
+        );
+        self::assertStringNotContainsString('order', InvoiceOrderStore::invoiceWording($ended));
+        self::assertStringNotContainsString('order', InvoiceOrderStore::invoiceWording($underpaid));
         self::assertSame(
             'Liddie payment 6a0000000000000000000001 needs review: the payment amount does not match the invoice total. The invoice was not marked as paid automatically.',
             InvoiceOrderStore::invoiceWording('Liddie payment 6a0000000000000000000001 needs review: the payment fiat amount does not match the order total. The order was not fulfilled automatically.'),

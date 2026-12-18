@@ -158,7 +158,6 @@ final class Terms
     public const NOTE_PAID = 'Liddie payment %1$s settled in full (%2$s %3$s received). The order is marked as paid.';
     public const NOTE_PAID_AGAIN = 'Liddie payment %1$s also settled in full (%2$s %3$s) for this order, which another payment already paid. Review it and refund the payer if it is a duplicate.';
     public const NOTE_PAID_CLOSED_ORDER = 'Liddie payment %1$s settled in full (%2$s %3$s), but the order is no longer awaiting payment, so it was not marked as paid. Review it: ship the order or refund the payer.';
-    public const NOTE_UNDERPAID = 'Liddie payment %1$s settled underpaid (%2$s). The order was not fulfilled: review it, then refund the payer or ask for the difference.';
     public const NOTE_REVIEW = 'Liddie payment %1$s needs review: %2$s. The order was not fulfilled automatically.';
     public const NOTE_EXPIRED = 'Liddie payment %1$s expired before it was fully paid. A late deposit can still settle it; the payer may also pay again.';
     public const NOTE_CANCELLED = 'Liddie payment %1$s was cancelled before it was paid.';
@@ -173,6 +172,25 @@ final class Terms
     public const NOTE_PARTIALLY_PAID = 'Liddie payment %1$s status: ' . self::STATUS_PARTIALLY_PAID . '. '
         . self::REQUESTED . ': %2$s. ' . self::RECEIVED . ': %3$s. ' . self::REMAINING . ': %4$s. '
         . 'The payer can still send the remaining amount.';
+    /**
+     * A payment that settled with less than it requested, in the same panel words as
+     * NOTE_PARTIALLY_PAID: %2$s Requested, %3$s Received, %4$s Remaining, each a figure with its
+     * coin ("?" when the read-back gives no usable amount). Never "settled underpaid
+     * (received x of y)".
+     */
+    public const NOTE_UNDERPAID = 'Liddie payment %1$s status: ' . self::STATUS_UNDERPAID . '. '
+        . self::REQUESTED . ': %2$s. ' . self::RECEIVED . ': %3$s. ' . self::REMAINING . ': %4$s. '
+        . 'The order was not fulfilled: review it, then refund the payer or ask for the remaining amount.';
+    /**
+     * A payment that ended (expired, cancelled or failed) after part of the amount was received.
+     * It is never a clean expiry: the order is held as Underpaid and the payer is not offered a
+     * new payment for the full total. %5$s is the status word it ended with (STATUS_EXPIRED or
+     * STATUS_CANCELLED); %2$s to %4$s as in NOTE_UNDERPAID. Received is "?" when the read-back
+     * no longer reports the amount an earlier read-back showed (stale or missing).
+     */
+    public const NOTE_UNDERPAID_ENDED = 'Liddie payment %1$s status: ' . self::STATUS_UNDERPAID . ' (%5$s after part of the amount was received). '
+        . self::REQUESTED . ': %2$s. ' . self::RECEIVED . ': %3$s. ' . self::REMAINING . ': %4$s. '
+        . 'The order was not fulfilled and the payer is not asked to pay the full total again: review it, then refund the payer or ask for the remaining amount.';
 
     /**
      * Every currency of the Liddie registry: ticker => [symbol, coin name, network, icon file

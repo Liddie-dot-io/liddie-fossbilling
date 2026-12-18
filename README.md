@@ -96,6 +96,14 @@ keeps the saved value.
   never applied twice.
 - An underpaid payment, a repeat deposit or anything that does not match is held for
   review (Extensions > Liddie) and never marks the invoice as paid.
+- A payment that expired, was cancelled or failed after part of the amount was received is
+  never a clean expiry: the invoice is held as **Underpaid** with a note listing Requested,
+  Received and Remaining, and the payment page offers no new payment for the full total. It
+  shows "Underpaid", "Your payment was received but it is less than the invoice total.
+  Support will contact you." and the amount received. Any read that once showed money is
+  remembered, so a later read that lost the amount cannot undo it. You refund the payer or
+  ask for the remaining amount (for example on a new invoice); an invoice held for review is
+  never offered a Liddie payment again.
 - The return from the Liddie checkout and the payment check on every cron run use the
   same read-back, so a lost webhook still settles the invoice. The return reads the
   payment back at most once every 15 seconds per invoice, so a reloaded or shared return
@@ -104,7 +112,8 @@ keeps the saved value.
 - The payer comes back to the invoice payment page (`invoice/banklink/...?liddie_return=1`),
   not to the bare invoice, and reads the state of the payment there: paid, being confirmed,
   partially paid (with the amount received, the amount remaining and **Continue to
-  payment**), expired or cancelled (with the coins to pay again). Nothing is started by the
+  payment**), expired or cancelled with nothing received (with the coins to pay again), or
+  underpaid (with the amount received and the amount remaining). Nothing is started by the
   return itself. The return does not go through FOSSBilling's `ipn.php`, so it adds no
   transaction to the invoice. Payments started before 0.2.1 keep the return address they
   were created with (`ipn.php`): FOSSBilling records each of those returns as a

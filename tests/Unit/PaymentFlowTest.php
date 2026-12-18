@@ -210,14 +210,17 @@ final class PaymentFlowTest extends TestCase
         $gateway = $this->h->gateway(['LTC']);
         $gateway->orders()->attachPayment('7', Fixtures::PAYMENT);
         $gateway->events()->remember('liddie:7:partial:' . Fixtures::PAYMENT . ':0.3');
-        $this->h->script([Fixtures::ok(Fixtures::payment('PARTIALLY_PAID', $lie))]);
+        // Two reads: money was recorded for this payment, so the page first checks that it is
+        // still open (an ended one is never replaced by a new full-total payment), then the core
+        // reuses it; the notice reuses those reads instead of a third.
+        $this->h->script([Fixtures::ok(Fixtures::payment('PARTIALLY_PAID', $lie)), Fixtures::ok(Fixtures::payment('PARTIALLY_PAID', $lie))]);
 
         $view = (new CheckoutFlow($gateway))->view(Fixtures::INVOICE, 'LTC', $this->urls);
 
         self::assertSame(CheckoutView::REDIRECT, $view->kind);
         self::assertSame('Part of your payment was received, but the invoice total is not covered yet. Send the remaining amount from the Liddie checkout page.', $view->notice);
         self::assertSame([['Received', '0.3 LTC']], $view->figures);
-        self::assertCount(1, $this->h->transport->requests, 'The page reuses the core\'s read instead of reading the payment again');
+        self::assertCount(2, $this->h->transport->requests, 'The page reads the payment at most twice (its open check, the core\'s reuse), never a third time for the notice');
     }
 
     public function testAPartialFigureAtTheDisplayCapIsShownExactly(): void

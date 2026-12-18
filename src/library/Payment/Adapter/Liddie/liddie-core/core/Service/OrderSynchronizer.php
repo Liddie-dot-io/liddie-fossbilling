@@ -32,23 +32,45 @@ final class OrderSynchronizer
      */
     public function sync(LiddieApi $api, Order $order, Settings $settings): array
     {
-        $results = [];
+        $reads = [];
         $paymentIds = array_slice(array_reverse($order->paymentIds), 0, self::MAX_PAYMENTS_PER_ORDER);
         foreach ($paymentIds as $paymentId) {
             try {
-                $payment = $api->getPayment($paymentId);
+                $reads[$paymentId] = $api->getPayment($paymentId);
             } catch (ApiFailure $e) {
                 if ($e->kind === ApiFailureKind::NotFound) {
                     continue;
                 }
+                // A failed read of an older attempt must not delay what is already known (a
+                // settled newer payment still pays now). Only a clean end is held back: without
+                // the unread attempt, closing the order would be a guess.
+                foreach (array_reverse($reads, true) as $readId => $payment) {
+                    $readId = (string) $readId;
+                    if (\in_array($payment['status'] ?? null, ReadBackDecision::ENDED_STATUSES, true) && ReadBackDecision::largestReceived($payment) === null) {
+                        continue;
+                    }
+                    $this->applyOne($order, $readId, $payment, $settings);
+                }
                 throw $e;
             }
-            $mismatch = PaymentBinding::mismatch($order, $paymentId, $payment, $settings->storeId);
-            $decision = $mismatch === null ? ReadBackDecision::decide($payment) : self::unbound($mismatch, $payment);
-            $results[] = $this->applier->apply($order, $paymentId, $decision, $payment);
+        }
+        // Applied oldest first: money seen on an older attempt is recorded (and holds the order)
+        // before a newer attempt that ended with nothing could close it.
+        $results = [];
+        foreach (array_reverse($reads, true) as $paymentId => $payment) {
+            array_unshift($results, $this->applyOne($order, (string) $paymentId, $payment, $settings));
         }
 
         return $results;
+    }
+
+    /** @param array<string, mixed> $payment */
+    private function applyOne(Order $order, string $paymentId, array $payment, Settings $settings): ApplyResult
+    {
+        $mismatch = PaymentBinding::mismatch($order, $paymentId, $payment, $settings->storeId);
+        $decision = $mismatch === null ? ReadBackDecision::decide($payment) : self::unbound($mismatch, $payment);
+
+        return $this->applier->apply($order, $paymentId, $decision, $payment);
     }
 
     /** @param array<string, mixed> $payment */
@@ -56,8 +78,11 @@ final class OrderSynchronizer
     {
         $readBack = ReadBackDecision::decide($payment);
 
+        $showsMoney = ReadBackDecision::largestReceived($payment) !== null;
+
         return match ($readBack->outcome) {
-            Outcome::Expired, Outcome::Cancelled => $readBack,
+            // An ended payment that received money is not bound to the order: a person decides.
+            Outcome::Expired, Outcome::Cancelled => $showsMoney ? new Decision(Outcome::Review, $mismatch) : $readBack,
             Outcome::Pending => ($payment['status'] ?? null) === 'PARTIALLY_PAID' ? new Decision(Outcome::Review, $mismatch) : $readBack,
             default => new Decision(Outcome::Review, $mismatch),
         };

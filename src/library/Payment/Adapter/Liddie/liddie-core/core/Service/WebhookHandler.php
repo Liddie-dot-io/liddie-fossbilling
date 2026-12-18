@@ -185,10 +185,10 @@ final class WebhookHandler
             return WebhookResponse::accepted(Outcome::Pending);
         }
 
-        $result = $this->applier->apply($order, $paymentId, $decision, $payment);
-        $this->logger->log('info', 'Webhook processed', $context + ['orderId' => $order->id, 'outcome' => $decision->outcome->value, 'markedPaid' => $result->markedPaid]);
+        $result = $this->applier->apply($order, $paymentId, $decision, $payment, ($payload['paymentId'] ?? null) === ($payment['_id'] ?? null) ? $payload : []);
+        $this->logger->log('info', 'Webhook processed', $context + ['orderId' => $order->id, 'outcome' => $result->decision->outcome->value, 'markedPaid' => $result->markedPaid]);
 
-        return WebhookResponse::accepted($decision->outcome);
+        return WebhookResponse::accepted($result->decision->outcome);
     }
 
     /**
@@ -297,10 +297,16 @@ final class WebhookHandler
         if ($readBack->outcome === Outcome::Pending && ($payment['status'] ?? null) !== 'PARTIALLY_PAID') {
             return $readBack;
         }
-        if ($readBack->outcome === Outcome::Expired || $readBack->outcome === Outcome::Cancelled) {
+        if (($readBack->outcome === Outcome::Expired || $readBack->outcome === Outcome::Cancelled) && !self::showsMoney($payment)) {
             return $readBack;
         }
 
         return new Decision(Outcome::Review, $mismatch);
+    }
+
+    /** @param array<string, mixed> $payment */
+    private static function showsMoney(array $payment): bool
+    {
+        return ReadBackDecision::largestReceived($payment) !== null;
     }
 }

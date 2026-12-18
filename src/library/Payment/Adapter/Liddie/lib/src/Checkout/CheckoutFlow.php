@@ -16,11 +16,13 @@ use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Api\ApiFailure;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Domain\CheckoutUrls;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Domain\CustomerStatus;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Domain\Order;
+use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Domain\OrderState;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Domain\Outcome;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Service\MinimumHint;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Service\PaymentCreationFailed;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Service\PaymentBinding;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Service\PaymentCreator;
+use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Service\ReadBackDecision;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Support\Decimal;
 
 /**
@@ -52,6 +54,10 @@ use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Support\Decimal;
  *   continues with what was received and what remains; an expired or cancelled one says
  *   so above the picker (or above a link to pay again), and never starts a payment by itself.
  *   Pending, underpaid or in-review payments show their sentence and no payment step.
+ * - An invoice held for review, or with a payment that ended (expired, cancelled, failed) after
+ *   money was received, never offers a payment step on any path (return or plain link): it shows
+ *   the Underpaid (or Under review) status with the core sentence and the Received / Remaining
+ *   figures, from the stored records alone when Liddie cannot be read (moneyReceivedView()).
  * - The plain link after an expired or cancelled payment shows that sentence above the picker.
  * - A refusal is shown as a clear, safe message; a below-minimum refusal quotes the minimum
  *   Liddie stated in the invoice currency (never a USD figure on a EUR invoice), teaches the
@@ -123,6 +129,14 @@ final class CheckoutFlow
         $closed = $this->closedInvoice($invoice);
         if ($closed !== null) {
             return $closed;
+        }
+        // Money already arrived on a payment that ended, or the invoice is held: never a new
+        // payment for the full total (the payer could pay twice). Decided before anything else.
+        if ($returnedStatus !== CustomerStatus::Processing) {
+            $held = $this->moneyReceivedView($invoiceId, $this->gateway->orders()->find((string) $invoiceId));
+            if ($held !== null) {
+                return $held;
+            }
         }
         if (!$acceptNewPayments) {
             $this->gateway->logger()->log('warning', 'Checkout: the Liddie module is not active, so no payment is started (activate it under Extensions)', ['invoiceId' => $invoiceId]);
@@ -228,6 +242,14 @@ final class CheckoutFlow
             }
             $result = $this->gateway->core($selected)->paymentCreator()->start((string) $invoiceId, $urls);
         } catch (PaymentCreationFailed $e) {
+            if ($e->reason === PaymentCreationFailed::ORDER_NOT_PAYABLE) {
+                // The core refuses a new attempt once any attempt received money: show that state.
+                $held = $this->moneyReceivedView($invoiceId, $this->gateway->orders()->find((string) $invoiceId));
+                if ($held !== null) {
+                    return $held;
+                }
+            }
+
             return $this->creationRefused($e, $invoice, $coins, $selected, $minimums, $blocked, $enforce);
         } catch (ApiFailure $e) {
             $this->gateway->logger()->log('warning', 'Checkout: could not check the existing payment: ' . $e->getMessage(), ['invoiceId' => $invoiceId, 'kind' => $e->kind->value]);
@@ -256,6 +278,14 @@ final class CheckoutFlow
             return new CheckoutView(CheckoutView::REDIRECT, $coins, $used, null, null, $result->checkoutUrl, $result->reused, null, null, null, [], $notice, [], $figures);
         }
         $outcome = $result->settledOutcome ?? Outcome::Pending;
+        if ($outcome === Outcome::Underpaid || $outcome === Outcome::Review) {
+            // The core applied an ended attempt that received money instead of starting a new
+            // one (CheckoutResult::alreadySettled): the Underpaid / Under review view, no pay link.
+            $held = $this->moneyReceivedView($invoiceId, $this->gateway->orders()->find((string) $invoiceId));
+            $status = CustomerStatus::fromOutcome($outcome);
+
+            return $held ?? new CheckoutView(CheckoutView::STATUS, [], null, Text::forStatus($status, false), 'warning', label: Text::statusLabel($status));
+        }
         $status = CustomerStatus::fromOutcome($outcome);
 
         return new CheckoutView(CheckoutView::STATUS, [], $selected, Text::forStatus($status, false), $outcome === Outcome::Fulfil ? 'success' : 'info');
@@ -336,6 +366,203 @@ final class CheckoutFlow
         [$notice, $figures] = $this->partialNotice($invoiceId, $latest, $used) ?? [null, []];
 
         return new CheckoutView(CheckoutView::REDIRECT, $coins, $used, null, null, $url, true, null, null, null, [], $notice, [], $figures);
+    }
+
+    /** Core note and marker keys that prove a payment received money (liddie:<invoice>:<kind>:<payment>...). */
+    private const MONEY_KEYS = ['received', 'partial', 'underpaid'];
+
+    /**
+     * The status view of an invoice whose money must not be asked for again: a payment of the
+     * invoice ended (EXPIRED, CANCELLED or FAILED) after money was received, or the invoice is
+     * held for review. Null when the payment step may be shown.
+     *
+     * Zero-trust: money counts as received when the core recorded it for that payment (the
+     * durable marker "received", a partial-payment note, an underpaid hold) OR the read of this
+     * request shows a positive amount. A later read that says "0" or omits the amount never
+     * clears it. The latest payment still open (any open status) is continued by the regular
+     * path (the core reuses it, it never starts a new one); an earlier payment with money is
+     * never open any more (the core only starts a new payment once the latest one closed). When
+     * the state of the latest payment with money cannot be told, nothing is offered.
+     */
+    private function moneyReceivedView(int $invoiceId, ?Order $order): ?CheckoutView
+    {
+        if ($order === null || $order->paymentIds === []) {
+            return null;
+        }
+        $keys = $this->gateway->events()->keysForInvoice($invoiceId);
+        $held = $order->state === OrderState::OnHold;
+        $latest = $order->latestPaymentId();
+        foreach (array_reverse($order->paymentIds) as $paymentId) {
+            $read = $this->knownRead($paymentId);
+            if (!self::recorded($invoiceId, $paymentId, $keys, self::MONEY_KEYS) && !self::showsMoney($read)) {
+                continue;
+            }
+            if ($paymentId === $latest && !$held) {
+                $status = $this->statusOf($invoiceId, $paymentId, $keys, $read);
+                if ($status === null) {
+                    $this->gateway->logger()->log('warning', 'Checkout: a payment of this invoice received money and its state could not be read; no payment step is offered', ['invoiceId' => $invoiceId, 'paymentId' => $paymentId]);
+
+                    return self::refused(PaymentCreationFailed::TEMPORARY, Text::forCreationFailure(new PaymentCreationFailed(PaymentCreationFailed::TEMPORARY, 'temporary')));
+                }
+                if (\in_array($status, [...self::UNFUNDED, ...self::FUNDED_OPEN], true)) {
+                    // Still open: continued by the regular path, never replaced.
+                    continue;
+                }
+            }
+
+            return $this->moneyStatusView($invoiceId, $paymentId, $keys);
+        }
+        if (!$held) {
+            return null;
+        }
+        $this->gateway->logger()->log('info', 'Checkout: the invoice is held for review; no payment step is offered', ['invoiceId' => $invoiceId]);
+
+        return new CheckoutView(CheckoutView::STATUS, [], null, Text::forStatus(CustomerStatus::UnderReview, false), 'warning', label: Text::statusLabel(CustomerStatus::UnderReview));
+    }
+
+    /**
+     * The Underpaid (or Under review) view of a payment that received money: the core status
+     * word, the core sentence (invoice context) and, for Underpaid, the Received and Remaining
+     * figures when they can be shown truthfully.
+     *
+     * @param list<string> $keys
+     */
+    private function moneyStatusView(int $invoiceId, string $paymentId, array $keys): CheckoutView
+    {
+        $payment = $this->knownRead($paymentId);
+        if ($payment === null) {
+            try {
+                $payment = self::sameId($this->payment($paymentId), $paymentId);
+            } catch (ApiFailure $e) {
+                $this->gateway->logger()->log('info', 'Checkout: could not read the payment that received money; showing the amount recorded', ['invoiceId' => $invoiceId, 'kind' => $e->kind->value]);
+            }
+        }
+        // The read is checked with the core rule; a held underpaid payment stays Underpaid even
+        // when the read lost the amount (stale "0", missing field).
+        $decision = $payment === null ? null : ReadBackDecision::endedWithMoney(self::stringKeyed($payment), true);
+        $status = $decision !== null && $decision->outcome === Outcome::Review ? CustomerStatus::UnderReview : CustomerStatus::Underpaid;
+        $figures = $status === CustomerStatus::Underpaid ? $this->receivedFigures($invoiceId, $paymentId, $keys, $payment) : [];
+        $this->gateway->logger()->log('info', 'Checkout: a payment of this invoice received money and ended; no new payment is offered', ['invoiceId' => $invoiceId, 'paymentId' => $paymentId, 'status' => $status->value]);
+
+        return new CheckoutView(CheckoutView::STATUS, [], null, Text::forStatus($status, false), 'warning', figures: $figures, label: Text::statusLabel($status));
+    }
+
+    /**
+     * Received and Remaining of a payment that received money: the received amount from the read
+     * when it is positive, else the highest amount a partial-payment note recorded; Remaining only
+     * when the requested amount is known and larger. No rows without a known coin or a usable
+     * received figure, and none when the received figure reaches the requested one (a
+     * contradiction is never printed as a balance).
+     *
+     * @param list<string> $keys
+     * @param array<array-key, mixed>|null $payment
+     * @return list<array{0: string, 1: string}>
+     */
+    private function receivedFigures(int $invoiceId, string $paymentId, array $keys, ?array $payment): array
+    {
+        $coin = \is_string($payment['currency'] ?? null) && CoinCatalogue::isKnown($payment['currency']) ? $payment['currency'] : null;
+        if ($coin === null || $payment === null) {
+            return [];
+        }
+        $requested = self::figure(Decimal::field($payment, 'amount'));
+        $received = self::figure(Decimal::field($payment, 'amountPaid'));
+        if ($received !== null && !Decimal::isPositive($received)) {
+            $received = null;
+        }
+        $prefix = 'liddie:' . $invoiceId . ':partial:' . $paymentId . ':';
+        foreach ($keys as $key) {
+            $amount = self::figure(str_starts_with($key, $prefix) ? substr($key, \strlen($prefix)) : '');
+            if ($amount !== null && Decimal::isPositive($amount) && ($received === null || Decimal::compare($amount, $received) > 0)) {
+                $received = $amount;
+            }
+        }
+        if ($received === null || ($requested !== null && Decimal::compare($received, $requested) >= 0)) {
+            return [];
+        }
+        $due = $requested !== null ? Decimal::subtract($requested, $received) : null;
+
+        return Text::partialFigures($received, $due, $coin);
+    }
+
+    /**
+     * The status of a payment: from the read of this request, else from the core's recorded
+     * end (expired / cancelled note), else read back from Liddie. Null when it cannot be told.
+     *
+     * @param list<string> $keys
+     * @param array<array-key, mixed>|null $read
+     */
+    private function statusOf(int $invoiceId, string $paymentId, array $keys, ?array $read): ?string
+    {
+        if (\is_string($read['status'] ?? null)) {
+            return $read['status'];
+        }
+        if (self::recorded($invoiceId, $paymentId, $keys, ['expired'])) {
+            return 'EXPIRED';
+        }
+        if (self::recorded($invoiceId, $paymentId, $keys, ['cancelled'])) {
+            return 'CANCELLED';
+        }
+        try {
+            $payment = self::sameId($this->payment($paymentId), $paymentId);
+        } catch (ApiFailure $e) {
+            $this->gateway->logger()->log('info', 'Checkout: could not read the payment back', ['invoiceId' => $invoiceId, 'kind' => $e->kind->value]);
+
+            return null;
+        }
+
+        return \is_string($payment['status'] ?? null) ? $payment['status'] : null;
+    }
+
+    /**
+     * The read of this request for a payment (the core's, via the recorder, or the page's own),
+     * without reading Liddie. Null when there is none or it names another payment.
+     *
+     * @return array<array-key, mixed>|null
+     */
+    private function knownRead(string $paymentId): ?array
+    {
+        $read = $this->read[$paymentId] ?? $this->gateway->readBacks()->payment($paymentId);
+
+        return $read === null ? null : self::sameId($read, $paymentId);
+    }
+
+    /**
+     * The read when it is this payment (an "_id" naming another one is never used).
+     *
+     * @param array<array-key, mixed> $payment
+     * @return array<array-key, mixed>|null
+     */
+    private static function sameId(array $payment, string $paymentId): ?array
+    {
+        return ($payment['_id'] ?? $paymentId) === $paymentId ? $payment : null;
+    }
+
+    /** @param array<array-key, mixed>|null $payment */
+    private static function showsMoney(?array $payment): bool
+    {
+        $received = $payment === null ? null : Decimal::field($payment, 'amountPaid');
+
+        return $received !== null && Decimal::isPositive($received);
+    }
+
+    /**
+     * Whether the core recorded one of $kinds for this payment (keys
+     * liddie:<invoice>:<kind>:<payment>[:...]).
+     *
+     * @param list<string> $keys
+     * @param list<string> $kinds
+     */
+    private static function recorded(int $invoiceId, string $paymentId, array $keys, array $kinds): bool
+    {
+        $prefix = 'liddie:' . $invoiceId . ':';
+        foreach ($keys as $key) {
+            $parts = str_starts_with($key, $prefix) ? explode(':', substr($key, \strlen($prefix))) : [];
+            if (($parts[1] ?? null) === $paymentId && \in_array($parts[0], $kinds, true)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
