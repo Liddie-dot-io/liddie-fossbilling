@@ -36,7 +36,8 @@ use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Support\Decimal;
  * - An invoice currency Liddie cannot take (not USD or EUR, or not the account's display
  *   currency as Liddie stated it in a recent refusal) is refused with a clear text, no picker.
  * - Each coin is compared with its minimum by the core prefetch (PublishedMinimums: one public
- *   read of the published list, cached, and the figures Liddie stated in its own refusals),
+ *   read of the published list in the invoice currency, min-orders?fiat=, whose stated floor is
+ *   exact, cached, and the figures Liddie stated in its own refusals),
  *   always in the invoice currency. A coin certainly below its minimum is disabled before the
  *   click and shows "Minimum <amount> <currency>"; when every coin is below, the payer is told so.
  *   The figure is the one in the invoice currency when known, else Liddie's own USD minimum

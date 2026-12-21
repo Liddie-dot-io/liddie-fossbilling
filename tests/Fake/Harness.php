@@ -46,20 +46,36 @@ final class Harness
     ];
 
     /**
-     * Put a fresh published-minimums list in the cache, as the scheduled check would: one
-     * scripted read of GET /api/v1/min-orders through the core prefetch.
+     * Put fresh published-minimums lists in the cache, as the scheduled check would: one
+     * scripted read each of GET /api/v1/min-orders, ?fiat=USD and ?fiat=EUR (the lists a
+     * checkout in each currency reads) through the core prefetch. Without $eur the rows carry
+     * only the USD figure (an API that states no floor in the store currency: the EUR band
+     * applies); with it, the ?fiat=EUR rows also state the exact minimumAmount in EUR, as the
+     * live API does (measured 2026-12-20: BTC 23, ETH 9.20, LTC 4.60 for 25/10/5 USD).
      *
      * @param array<string, string> $usd
+     * @param array<string, string>|null $eur Exact EUR floors per ticker (a subset of $usd).
      */
-    public function seedMinimums(array $usd): void
+    public function seedMinimums(array $usd, ?array $eur = null): void
     {
-        $rows = [];
+        $plain = [];
+        $stated = [];
         foreach ($usd as $ticker => $minimum) {
-            $rows[] = ['currency' => $ticker, 'minAmountUsd' => (float) $minimum];
+            $plain[] = ['currency' => $ticker, 'minAmountUsd' => (float) $minimum];
+            $stated[] = isset($eur[$ticker])
+                ? ['currency' => $ticker, 'minAmountUsd' => (float) $minimum, 'minimumAmount' => (float) $eur[$ticker], 'minimumCurrency' => 'EUR', 'minimumUsd' => (float) $minimum]
+                : ['currency' => $ticker, 'minAmountUsd' => (float) $minimum];
         }
         $saved = $this->transport;
-        $this->transport = new ScriptedTransport([ScriptedTransport::json(200, ['ok' => true, 'data' => $rows])]);
-        $this->gateway()->minimums()->refresh();
+        $this->transport = new ScriptedTransport([
+            ScriptedTransport::json(200, ['ok' => true, 'data' => $plain]),
+            ScriptedTransport::json(200, ['ok' => true, 'data' => $plain]),
+            ScriptedTransport::json(200, ['ok' => true, 'data' => $stated]),
+        ]);
+        $minimums = $this->gateway()->minimums();
+        $minimums->refresh();
+        $minimums->refresh('USD');
+        $minimums->refresh('EUR');
         $this->transport = $saved;
     }
 

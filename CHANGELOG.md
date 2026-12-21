@@ -10,6 +10,13 @@ All notable changes to Liddie for FOSSBilling are documented here. The format fo
 
 ### Fixed
 
+- Core bundle b46ce25 (still 0.3.1). The payment page reads the minimums in the invoice
+  currency (`GET /api/v1/min-orders?fiat=EUR`) and uses the exact floor Liddie states there:
+  a EUR invoice disables a coin below it and quotes it ("Minimum 23.00 EUR"), at or above it
+  the coin is offered, with no USD figure and no exchange-rate band. A refusal is never quoted
+  with a figure the refused total meets (a refused 30.00 EUR said "minimum 0.01 USD"). The
+  scheduled check warms the list in FOSSBilling's default currency and in the Liddie display
+  currency, each once (the plain list when neither is known).
 - Core bundle b705eac (still 0.3.1). A EUR invoice with no minimum known in EUR yet (cold
   cache) quotes Liddie's own USD minimum for a disabled coin and in the below-minimum
   sentence ("Minimum 25.00 USD", "(minimum 5.00 USD)", core `MinimumHint::quote()`) instead

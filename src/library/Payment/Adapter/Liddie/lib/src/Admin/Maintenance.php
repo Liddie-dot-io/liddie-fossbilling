@@ -53,7 +53,11 @@ final class Maintenance
         try {
             // Reads the published minimums when the cached list is older than ten minutes, so a
             // payment page rarely waits for them, and drops the cache rows of the adapter's own minimums store (0.1.2 and earlier).
-            $this->gateway->minimums()->usdMinimums();
+            // The list is read in each currency a payment page reads it in (min-orders?fiat=):
+            // the store's default currency and the account's display currency.
+            foreach ($this->minimumCurrencies() as $currency) {
+                $this->gateway->minimums()->usdMinimums($currency);
+            }
             $this->gateway->database()->execute('DELETE FROM liddie_meta WHERE name LIKE ?', ['minimums:%']);
         } catch (\Throwable $e) {
             $logger->log('warning', 'Could not refresh the Liddie minimum payments; the next run tries again: ' . self::reason($e), ['exception' => $e::class]);
@@ -76,6 +80,33 @@ final class Maintenance
             'completed' => $completed,
             'stillDue' => \count($this->gateway->orders()->dueFulfilments()),
         ];
+    }
+
+    /**
+     * The currencies whose minimums list the scheduled check keeps warm: FOSSBilling's default
+     * currency and the display currency Liddie last proved for the account (StoreAlerts), each
+     * once. Null (the plain list) when neither is known, as before 0.2.2.
+     *
+     * @return list<string|null>
+     */
+    private function minimumCurrencies(): array
+    {
+        $currencies = [];
+        try {
+            $row = $this->gateway->database()->fetchRow('SELECT code FROM currency WHERE is_default = 1 LIMIT 1');
+            $code = \is_string($row['code'] ?? null) ? strtoupper($row['code']) : '';
+            if (preg_match('/^[A-Z]{3}$/D', $code) === 1) {
+                $currencies[] = $code;
+            }
+        } catch (\PDOException | \RuntimeException) {
+            // No FOSSBilling currency table (a test database): the display currency still applies.
+        }
+        $display = (new StoreAlerts($this->gateway->database(), $this->gateway->clock()))->displayCurrency();
+        if ($display !== null && !\in_array($display, $currencies, true)) {
+            $currencies[] = $display;
+        }
+
+        return $currencies === [] ? [null] : $currencies;
     }
 
     /**

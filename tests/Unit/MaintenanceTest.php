@@ -328,4 +328,47 @@ final class MaintenanceTest extends TestCase
     {
         self::assertSame(0, \LiddieFOSSBilling\Admin\LifetimeMinutes::apply($this->h->db));
     }
+
+    /**
+     * Core 0.3.1 reads min-orders?fiat= in the store currency and caches each currency on its own
+     * key: the job warms the list in FOSSBilling's default currency and in the account's display
+     * currency, the lists a payment page reads, each once.
+     */
+    public function testTheJobWarmsTheMinimumsInTheDefaultAndTheDisplayCurrency(): void
+    {
+        $this->h->forgetMinimums();
+        $this->h->db->execute('CREATE TABLE currency (code TEXT, is_default INTEGER)');
+        $this->h->db->execute("INSERT INTO currency (code, is_default) VALUES ('EUR', 0), ('USD', 1)");
+        (new \LiddieFOSSBilling\Admin\StoreAlerts($this->h->db, $this->h->clock))->recordCreated('EUR');
+        $list = ['ok' => true, 'data' => [['currency' => 'LTC', 'minAmountUsd' => 5]]];
+        $this->h->script([ScriptedTransport::json(200, $list), ScriptedTransport::json(200, $list), Fixtures::ok(Fixtures::payment('SWEEP_QUEUED'))]);
+
+        (new Maintenance($this->h->gateway()))->run();
+
+        $urls = array_map(static fn (array $r): string => $r['url'], $this->h->transport->requests);
+        self::assertStringEndsWith('/api/v1/min-orders?fiat=USD', $urls[0] ?? '', 'The default currency first');
+        self::assertStringEndsWith('/api/v1/min-orders?fiat=EUR', $urls[1] ?? '', 'Then the display currency');
+        self::assertCount(2, array_filter($urls, static fn (string $u): bool => str_contains($u, 'min-orders')), 'Each list once');
+    }
+
+    public function testWithoutAKnownCurrencyTheJobWarmsThePlainList(): void
+    {
+        $this->h->forgetMinimums();
+        $this->h->script([ScriptedTransport::json(200, ['ok' => true, 'data' => [['currency' => 'LTC', 'minAmountUsd' => 5]]]), Fixtures::ok(Fixtures::payment('SWEEP_QUEUED'))]);
+
+        (new Maintenance($this->h->gateway()))->run();
+
+        self::assertStringEndsWith('/api/v1/min-orders', $this->h->transport->requests[0]['url'] ?? '');
+    }
+
+    /** The EUR figure Liddie states in min-orders?fiat=EUR is the admin figure, no refusal needed first. */
+    public function testDashboardQuotesTheStatedEuroMinimum(): void
+    {
+        $this->h->seedMinimums(['LTC' => '5', 'BTC' => '25'], ['LTC' => '4.6', 'BTC' => '23']);
+
+        self::assertSame([
+            ['code' => 'LTC', 'name' => 'LTC (Litecoin)', 'minimum' => 'Minimum 4.60 EUR'],
+            ['code' => 'BTC', 'name' => 'BTC (Bitcoin)', 'minimum' => 'Minimum 23.00 EUR'],
+        ], Dashboard::offeredCurrencies(['LTC', 'BTC'], $this->h->gateway()->minimums(), 'EUR'));
+    }
 }

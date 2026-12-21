@@ -334,6 +334,35 @@ final class PaymentFlowTest extends TestCase
         self::assertSame([], $this->h->transport->requests);
     }
 
+    /**
+     * Core eac219c: min-orders?fiat=EUR states the exact floor in EUR (BTC 23.00, ETH 9.20, LTC
+     * 4.60 for 25/10/5 USD). It replaces the rate band: below it the coin is disabled and quoted
+     * with that EUR figure (never USD), at it the coin is offered.
+     */
+    public function testTheEuroFloorLiddieStatesDisablesAndQuotesInEuroExactly(): void
+    {
+        $this->h->seedMinimums(['BTC' => '25', 'ETH' => '10', 'LTC' => '5'], ['BTC' => '23', 'ETH' => '9.2', 'LTC' => '4.6']);
+        $this->h->billing->add(8, '10.00', 'EUR');
+
+        $view = (new CheckoutFlow($this->h->gateway(['BTC', 'ETH', 'LTC'])))->view(8, null, $this->urls);
+
+        self::assertSame(CheckoutView::CHOOSE, $view->kind);
+        self::assertSame(['BTC'], $view->blocked, '10.00 EUR meets ETH 9.20 and LTC 4.60, not BTC 23.00');
+        self::assertSame(['amount' => '23.00', 'currency' => 'EUR'], $view->minimums['BTC']->quote());
+        $html = (new \LiddieFOSSBilling\Checkout\CheckoutRenderer('https://b.example/', 'https://b.example/p', '10.00', 'EUR', false))->render($view);
+        self::assertSame(1, substr_count($html, '>Minimum 23.00 EUR<'));
+        self::assertStringNotContainsString(' USD<', $html, 'Never the USD figure on a EUR invoice once Liddie states the EUR one');
+
+        $forced = (new CheckoutFlow($this->h->gateway(['BTC', 'ETH', 'LTC'])))->view(8, 'BTC', $this->urls);
+        self::assertSame(CheckoutView::REFUSED, $forced->kind);
+        self::assertSame('This amount is below the minimum for the selected payment method (minimum 23.00 EUR). Please choose another payment method.', $forced->message);
+        self::assertSame([], $this->h->transport->requests, 'Refused locally, no payment request');
+
+        $this->h->billing->add(9, '23.00', 'EUR');
+        $atFloor = (new CheckoutFlow($this->h->gateway(['BTC', 'ETH', 'LTC'])))->view(9, null, $this->urls);
+        self::assertSame([], $atFloor->blocked, 'A total of exactly the stated floor passes');
+    }
+
     public function testACoinAskedForOnAColdEuroCacheQuotesLiddiesUsdMinimum(): void
     {
         $this->h->billing->add(8, '10.00', 'EUR');
@@ -471,12 +500,18 @@ final class PaymentFlowTest extends TestCase
         self::assertStringNotContainsString('four', (string) $view->message);
         self::assertDoesNotMatchRegularExpression('/\\d EUR/', (string) $view->message, 'No EUR figure from the lie');
         // A USD figure is only ever Liddie's own minimumUsd of that refusal (MinimumHint::quote()),
-        // never converted. Core follow-up: an anchor the refused total contradicts ("absurd rate",
-        // 0.01 USD for a refused 30.00 EUR) is still quoted; the core should drop it.
+        // never converted, and never one the refused total contradicts (core
+        // PaymentCreationFailed::consistentWith(): 30.00 EUR is worth at least 24 USD at the
+        // worst rate of the band, so "minimum 0.01 USD" is dropped, not quoted).
         $usd = \is_numeric($error['minimumUsd'] ?? null) ? number_format((float) $error['minimumUsd'], 2, '.', '') : null;
         if (str_contains((string) $view->message, 'USD')) {
             self::assertNotNull($usd);
             self::assertStringContainsString('(minimum ' . $usd . ' USD)', (string) $view->message);
+            self::assertGreaterThan(24.0, (float) $usd, 'A quoted USD minimum is never one the refused total meets');
+        }
+        if (($error['minimumUsd'] ?? null) === 0.01) {
+            self::assertStringNotContainsString('0.01', (string) $view->message, 'No contradicting figure for a refused 30.00 EUR');
+            self::assertDoesNotMatchRegularExpression('/minimum \\d/', (string) $view->message, 'The contradicted anchor leaves no figure at all');
         }
         self::assertNotContains('DOGE', $view->blocked, 'A lie never disables another coin');
         $this->h->billing->add(9, '30.00', 'EUR');

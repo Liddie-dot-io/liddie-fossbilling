@@ -59,7 +59,7 @@ final class MetaCacheTest extends TestCase
         self::assertCount(1, $this->h->transport->requests);
         $request = $this->h->transport->requests[0];
         self::assertSame('GET', $request['method']);
-        self::assertStringEndsWith('/api/v1/min-orders', $request['url']);
+        self::assertStringEndsWith('/api/v1/min-orders?fiat=USD', $request['url'], 'The list in the invoice currency');
         self::assertStringNotContainsString(Fixtures::API_KEY, implode(' ', $request['headers']));
 
         (new CheckoutFlow($this->h->gateway(['BTC', 'LTC'])))->view(8, null, $this->urls);
