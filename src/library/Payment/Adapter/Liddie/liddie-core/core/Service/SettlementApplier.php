@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace LiddieFOSSBilling\Vendor\Liddie\PluginCore\Service;
 
+use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Domain\CustomerStatus;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Domain\Decision;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Domain\Order;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Domain\OrderState;
@@ -14,6 +15,7 @@ use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Port\Logger;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Port\OrderStore;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Port\ProcessedEvents;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Support\Decimal;
+use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Support\SystemClock;
 
 /**
  * Applies a decision to an order, exactly once. Shared by the webhook, the return URL
@@ -28,17 +30,30 @@ use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Support\Decimal;
  *   payer is never offered a new payment for the full total.
  * - Expired / Cancelled with nothing ever received: a note. When the store implements ClosesUnpaidOrders and the
  *   read-back shows the order's latest payment ended with exactly nothing received, the
- *   order is also closed; it stays payable (a late deposit can still settle it).
+ *   order is also closed (a late deposit can still settle that payment); the note then
+ *   says the order is closed instead of offering a new payment.
+ * - Every applied read-back of the order's latest payment is also recorded as its last
+ *   confirmed state (PaymentSnapshots), for display only, after the money path ran.
  * - A settled payment the order cannot take (already paid by another payment, or no
  *   longer awaiting payment) is never dropped silently: it gets a note and an error log.
  */
 final class SettlementApplier
 {
+    private readonly PaymentSnapshots $snapshots;
+
     public function __construct(
         private readonly OrderStore $orders,
         private readonly ProcessedEvents $events,
         private readonly Logger $logger,
+        ?PaymentSnapshots $snapshots = null,
     ) {
+        $this->snapshots = $snapshots ?? new PaymentSnapshots($orders, $logger, new SystemClock());
+    }
+
+    /** The last-confirmed-state recorder this applier writes to. */
+    public function snapshots(): PaymentSnapshots
+    {
+        return $this->snapshots;
     }
 
     /**
@@ -60,18 +75,13 @@ final class SettlementApplier
                 $paymentId,
                 $decision->reason,
             )),
-            Outcome::Expired => $this->noteOnly($order, $paymentId, $decision, sprintf(
-                Terms::NOTE_EXPIRED,
-                $paymentId,
-            ), $payment, $receivedBefore),
-            Outcome::Cancelled => $this->noteOnly($order, $paymentId, $decision, sprintf(
-                Terms::NOTE_CANCELLED,
-                $paymentId,
-            ), $payment, $receivedBefore),
+            Outcome::Expired, Outcome::Cancelled => $this->noteOnly($order, $paymentId, $decision, $payment, $receivedBefore),
             Outcome::Pending => $this->pending($order, $paymentId, $decision, $payment),
         };
+        $paymentStatus = $payment['status'] ?? null;
+        $this->snapshots->record($order, $paymentId, CustomerStatus::fromOutcome($decision->outcome, \is_string($paymentStatus) ? $paymentStatus : null), $payment);
 
-        return $result->withPaymentStatus($payment['status'] ?? null);
+        return $result->withPaymentStatus($paymentStatus);
     }
 
     /**
@@ -205,15 +215,34 @@ final class SettlementApplier
         return new ApplyResult($decision, false, $held);
     }
 
-    /** @param array<string, mixed> $payment */
-    private function noteOnly(Order $order, string $paymentId, Decision $decision, string $note, array $payment, bool $receivedBefore): ApplyResult
+    /**
+     * A clean end (nothing ever received): close the order when the store can and the
+     * read-back proves it, then write the note that matches what the payer can do now (a new
+     * payment for this order, or a new order when it is closed).
+     *
+     * @param array<string, mixed> $payment
+     */
+    private function noteOnly(Order $order, string $paymentId, Decision $decision, array $payment, bool $receivedBefore): ApplyResult
     {
-        $this->noteOnce($order->id, sprintf('%s:%s', $decision->outcome->value, $paymentId), $note);
-        if ($this->orders instanceof ClosesUnpaidOrders && !$receivedBefore && self::endedUnpaid($order, $paymentId, $payment) && !$this->receivedForOrder($order)) {
-            if ($this->orders->closeUnpaid($order->id, $paymentId, $decision->outcome === Outcome::Expired)) {
-                $this->logger->log('info', 'Closed an order whose payment ended unpaid', ['orderId' => $order->id, 'paymentId' => $paymentId, 'outcome' => $decision->outcome->value]);
+        $expired = $decision->outcome === Outcome::Expired;
+        $closed = false;
+        if ($this->orders instanceof ClosesUnpaidOrders) {
+            if (!$receivedBefore && self::endedUnpaid($order, $paymentId, $payment) && !$this->receivedForOrder($order)) {
+                $closed = $this->orders->closeUnpaid($order->id, $paymentId, $expired);
+                if ($closed) {
+                    $this->logger->log('info', 'Closed an order whose payment ended unpaid', ['orderId' => $order->id, 'paymentId' => $paymentId, 'outcome' => $decision->outcome->value]);
+                }
             }
+            // A retry after a failed note finds the order already closed (by this core or by hand).
+            $closed = $closed || $order->state === OrderState::Other;
         }
+        $note = match (true) {
+            $expired && $closed => Terms::NOTE_EXPIRED_ORDER_CLOSED,
+            $expired => Terms::NOTE_EXPIRED,
+            $closed => Terms::NOTE_CANCELLED_ORDER_CLOSED,
+            default => Terms::NOTE_CANCELLED,
+        };
+        $this->noteOnce($order->id, sprintf('%s:%s', $decision->outcome->value, $paymentId), sprintf($note, $paymentId));
 
         return new ApplyResult($decision, false, false);
     }

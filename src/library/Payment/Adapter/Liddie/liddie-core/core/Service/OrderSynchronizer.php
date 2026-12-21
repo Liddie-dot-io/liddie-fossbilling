@@ -26,6 +26,12 @@ final class OrderSynchronizer
     {
     }
 
+    /** The applier every read-back goes through (its receipt markers and snapshots). */
+    public function applier(): SettlementApplier
+    {
+        return $this->applier;
+    }
+
     /**
      * @return list<ApplyResult> One result per payment read, newest first.
      * @throws ApiFailure Any failure except NotFound (a payment Liddie does not know is skipped).

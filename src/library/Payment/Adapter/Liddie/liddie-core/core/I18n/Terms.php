@@ -100,6 +100,28 @@ final class Terms
      */
     public const REQUESTED = 'Requested';
 
+    /**
+     * The label or badge of an order a person must look at (OrderStore::holdForReview(): the
+     * durable review flag), in the admin order panel and order lists. It IS the status word
+     * STATUS_UNDER_REVIEW: never "Needs review".
+     */
+    public const REVIEW_LABEL = self::STATUS_UNDER_REVIEW;
+
+    /**
+     * The admin notice (banner) shown while any Liddie order carries the review flag. Built
+     * from the same status word; never "Liddie payments need review".
+     */
+    public const REVIEW_NOTICE = self::PAYMENT_METHOD_NAME . ' payments under review.';
+
+    /**
+     * Shown when Liddie cannot be read right now and the status and figures come from the last
+     * read the plugin stored (Domain\PaymentSnapshot, Service\ReturnView::$readFailed): the
+     * label next to the stored status or above the stored figures ("Last confirmed: Underpaid"),
+     * and the admin sentence. Payers read CustomerMessages::STATUS_LAST_CONFIRMED instead.
+     */
+    public const LAST_CONFIRMED = 'Last confirmed';
+    public const LAST_CONFIRMED_NOTICE = 'Liddie could not be reached just now. The status and figures shown are the last confirmed ones.';
+
     /** A coin that cannot be chosen right now (not enabled, no wallet, or no minimum known and refused). */
     public const COIN_UNAVAILABLE = 'Unavailable';
 
@@ -159,8 +181,17 @@ final class Terms
     public const NOTE_PAID_AGAIN = 'Liddie payment %1$s also settled in full (%2$s %3$s) for this order, which another payment already paid. Review it and refund the payer if it is a duplicate.';
     public const NOTE_PAID_CLOSED_ORDER = 'Liddie payment %1$s settled in full (%2$s %3$s), but the order is no longer awaiting payment, so it was not marked as paid. Review it: ship the order or refund the payer.';
     public const NOTE_REVIEW = 'Liddie payment %1$s needs review: %2$s. The order was not fulfilled automatically.';
-    public const NOTE_EXPIRED = 'Liddie payment %1$s expired before it was fully paid. A late deposit can still settle it; the payer may also pay again.';
-    public const NOTE_CANCELLED = 'Liddie payment %1$s was cancelled before it was paid.';
+    /**
+     * A payment that ended with NO received amount reported (a payment that ended after money
+     * was received is never a clean end: NOTE_UNDERPAID_ENDED). Two variants each, matching what
+     * the payer can do: the order stays open and the payer can start a new payment for it, or
+     * the store closed it (Port\ClosesUnpaidOrders, for example OpenCart) and the payer must
+     * place a new order. Neither promises a pay-again the plugin does not offer.
+     */
+    public const NOTE_EXPIRED = 'Liddie payment %1$s expired before it was paid; no received amount was reported. A late deposit can still settle it. The order stays open: the payer can start a new payment for it.';
+    public const NOTE_EXPIRED_ORDER_CLOSED = 'Liddie payment %1$s expired before it was paid; no received amount was reported. A late deposit can still settle it. The order is closed: the payer must place a new order.';
+    public const NOTE_CANCELLED = 'Liddie payment %1$s was cancelled before it was paid; no received amount was reported. The order stays open: the payer can start a new payment for it.';
+    public const NOTE_CANCELLED_ORDER_CLOSED = 'Liddie payment %1$s was cancelled before it was paid; no received amount was reported. The order is closed: the payer must place a new order.';
     /**
      * A partial payment the payer can still complete, in the words of the admin order panel
      * rows (STATUS_PARTIALLY_PAID, REQUESTED, RECEIVED, REMAINING): never "x of y received so
@@ -420,6 +451,7 @@ final class Terms
             'cancelledOrderClosed' => CustomerMessages::STATUS_CANCELLED_ORDER_CLOSED,
             'unknown' => CustomerMessages::STATUS_UNKNOWN,
             'unknownInvoice' => CustomerMessages::STATUS_UNKNOWN_INVOICE,
+            'lastConfirmed' => CustomerMessages::STATUS_LAST_CONFIRMED,
             'temporary' => CustomerMessages::TEMPORARY,
             'rejected' => CustomerMessages::REJECTED,
             'testMode' => CustomerMessages::TEST_MODE,

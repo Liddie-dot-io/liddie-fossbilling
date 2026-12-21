@@ -7,6 +7,7 @@ namespace LiddieFOSSBilling\Vendor\Liddie\PluginCore;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Api\ApiFactory;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Api\LiddieApi;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Domain\Environment;
+use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Domain\PaymentSnapshot;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Domain\Settings;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Log\RedactingLogger;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Port\Cache;
@@ -19,6 +20,7 @@ use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Service\ConnectionTester;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Service\MinimumAmountChecker;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Service\OrderSynchronizer;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Service\PaymentCreator;
+use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Service\PaymentSnapshots;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Service\PublishedMinimums;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Service\Reconciler;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Service\ReturnHandler;
@@ -36,7 +38,7 @@ use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Support\SystemClock;
  */
 final class PluginCore
 {
-    public const VERSION = '0.3.0';
+    public const VERSION = '0.3.1';
 
     /** @var \Closure(Settings): LiddieApi */
     private readonly \Closure $apiFor;
@@ -55,7 +57,7 @@ final class PluginCore
         $this->logger = RedactingLogger::wrap($logger);
         $factory = $this->apiFactory;
         $this->apiFor = static fn (Settings $s): LiddieApi => $factory->create($s);
-        $this->applier = new SettlementApplier($orders, $events, $this->logger);
+        $this->applier = new SettlementApplier($orders, $events, $this->logger, new PaymentSnapshots($orders, $this->logger, $clock));
     }
 
     public static function create(
@@ -116,6 +118,17 @@ final class PluginCore
     public function reconciler(): Reconciler
     {
         return new Reconciler($this->settings, $this->orders, $this->apiFor, new OrderSynchronizer($this->applier), $this->logger, $this->clock);
+    }
+
+    /**
+     * The last confirmed state of the order's latest payment (status and Requested/Received/
+     * Remaining with the coin), for an admin panel or a payer page while Liddie cannot be read.
+     * Null when the order store does not implement Port\StoresPaymentSnapshots, nothing was
+     * stored, or the stored text is unusable. Display only: never decides money. Never throws.
+     */
+    public function lastConfirmedPayment(string $orderId): ?PaymentSnapshot
+    {
+        return $this->applier->snapshots()->load($orderId);
     }
 
     public function connectionTester(): ConnectionTester

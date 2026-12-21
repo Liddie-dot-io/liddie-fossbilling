@@ -106,6 +106,12 @@ final class CustomerMessages
      */
     public const STATUS_EXPIRED_ORDER_CLOSED = 'The payment expired before it was completed, so the order was closed. To buy these items, place a new order from your cart.';
     public const STATUS_CANCELLED_ORDER_CLOSED = 'The payment was cancelled, so the order was closed. To buy these items, place a new order from your cart.';
+    /**
+     * Shown above the status sentence when Liddie could not be read just now and the status is
+     * the last one the plugin stored (Service\ReturnView::$readFailed). No payment step is
+     * offered on that page. Same sentence in both contexts (it names neither noun).
+     */
+    public const STATUS_LAST_CONFIRMED = 'We could not check your payment just now. This is its last confirmed status.';
     public const STATUS_UNKNOWN = 'We could not find a payment for this order.';
     public const STATUS_UNKNOWN_INVOICE = 'We could not find a payment for this invoice.';
 
