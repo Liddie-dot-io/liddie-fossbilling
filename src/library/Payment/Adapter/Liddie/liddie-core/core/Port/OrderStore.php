@@ -53,8 +53,14 @@ interface OrderStore
 
     /**
      * Orders in Pending or OnHold that have at least one attached payment and were
-     * created at or after $createdAfter, least recently checked first. Used by the
-     * scheduled reconcile.
+     * created at or after $createdAfter. Used by the scheduled reconcile, $limit per run.
+     *
+     * The selection must never starve an order. Orders a webhook settled are never marked
+     * checked, so "never checked first, lowest id first" lets a backlog of old Expired or
+     * Underpaid orders push a new order (one whose webhook was lost) out of every run. Give
+     * part of the batch to the NEWEST never-checked orders and the rest to the least recently
+     * checked ones (never checked counting as oldest), so a new order is read on the next run
+     * and every order within a bounded number of runs.
      *
      * @return list<Order>
      */

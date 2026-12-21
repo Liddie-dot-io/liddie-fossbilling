@@ -25,7 +25,10 @@ use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Support\Decimal;
  * - A later read can be stale. For the same payment, a status that involved money (Paid,
  *   Underpaid, Under review) is never replaced by an open or clean-end status, Received never
  *   goes down (the larger confirmed figure stays), and a figure a read lacks keeps the
- *   previous one. A read never invents a figure: an unknown figure stays unknown.
+ *   previous one. A read never invents a figure: an unknown figure stays unknown. A Received
+ *   of zero kept from an earlier read (WAITING) never becomes the figure of a status that
+ *   means money arrived: it stays unknown (PaymentSnapshot drops it), so a stale zero after a
+ *   webhook that reported money never prints "Received 0".
  * - Reading returns null for a store without the capability, a throwing store, a malformed
  *   text, or a snapshot of a payment that is not the order's latest.
  */

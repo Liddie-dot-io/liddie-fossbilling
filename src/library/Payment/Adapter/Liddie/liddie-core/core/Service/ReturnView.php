@@ -51,11 +51,32 @@ final class ReturnView
      * never promises an action the page does not show. Show STATUS_LAST_CONFIRMED above it
      * when $readFailed.
      *
+     * After a failed read the _CHECK_AGAIN sentence also wins over the closed-order one
+     * ($orderClosed): "place a new order from your cart" is an action the failed-read page does
+     * not offer, and the closing may itself rest on a status Liddie has not confirmed just now.
+     *
      * @param bool $paymentOffered False when the adapter withholds the payment step for a reason
      *     of its own (it never turns a view that may not offer one into one that does).
      */
     public function message(PayerContext $context = PayerContext::Order, bool $onPaymentPage = false, bool $orderClosed = false, bool $paymentOffered = true): string
     {
-        return CustomerMessages::forStatus($this->status, $context, $onPaymentPage, $orderClosed, $paymentOffered && $this->mayOfferPayment());
+        return CustomerMessages::forStatus($this->status, $context, $onPaymentPage, $orderClosed && !$this->readFailed, $paymentOffered && $this->mayOfferPayment());
+    }
+
+    /**
+     * The figures to show for the order's latest payment (Requested, Received, Remaining with
+     * the coin; null for an unknown one), on a LIVE view as well as after a failed read. They
+     * come from the last confirmed snapshot, which the read that built this view has just been
+     * merged into: Received never goes down for a payment (a stale lower read keeps the larger
+     * confirmed figure), Remaining is derived from that Received, and a Received of zero for a
+     * payment that took money reads as unknown (Terms::FIGURE_NOT_CONFIRMED), never "0". Show
+     * these instead of the raw figures of the latest read: a stale read can understate Received
+     * and so overstate Remaining, and the payer could send too much.
+     *
+     * @return array{requested: string|null, received: string|null, remaining: string|null}
+     */
+    public function figures(): array
+    {
+        return $this->lastConfirmed?->figures() ?? ['requested' => null, 'received' => null, 'remaining' => null];
     }
 }

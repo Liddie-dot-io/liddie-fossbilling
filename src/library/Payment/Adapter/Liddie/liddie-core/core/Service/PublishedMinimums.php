@@ -32,7 +32,9 @@ use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Support\Decimal;
  * What the list says, by store currency: a USD store compares exactly. A store in another
  * currency converts the USD figures with the rate a refusal implied (learn(), RATE_SECONDS,
  * an estimate that disables a coin only ESTIMATE_MARGIN_PERCENT below it); without a rate a
- * EUR store disables only what a 0.8 to 1.6 USD-per-EUR band proves and shows no amount.
+ * EUR store disables only what a 0.8 to 1.6 USD-per-EUR band proves and shows no EUR amount:
+ * the hint carries Liddie's own USD figure instead (MinimumHint::$publishedUsd, quote()), so
+ * the payer is quoted a true figure ("minimum 25.00 USD"), never one converted at a guess.
  *
  * THE RULE: a certain below-minimum refusal from Liddie is the final word. Its record is the
  * refused total (REFUSED_MARKER_SECONDS) and, when the refusal carried one, the minimum
@@ -309,7 +311,9 @@ final class PublishedMinimums
         $status = self::status($threshold, $total);
         $amount = $threshold->amount;
         $marker = $state['marker'];
+        $refused = null;
         if ($marker !== null && $units !== null && $units <= $marker['units'] && !self::provenAfter($marker, $state, $units)) {
+            $refused = $marker;
             if ($status !== MinimumCheck::BELOW) {
                 // Liddie refused this total: below, and no figure the total already meets.
                 $status = MinimumCheck::BELOW;
@@ -321,8 +325,37 @@ final class PublishedMinimums
             }
         }
         $line = $amount === null ? null : Terms::minimumLine($amount, $threshold->currency);
+        $publishedUsd = $amount === null && $status === MinimumCheck::BELOW ? self::publishedUsd($state, $refused) : null;
 
-        return new MinimumHint($ticker, $status, $amount, $threshold->currency, $line);
+        return new MinimumHint($ticker, $status, $amount, $threshold->currency, $line, $publishedUsd);
+    }
+
+    /**
+     * The USD minimum Liddie itself gave for a coin disabled without a figure in the store
+     * currency, so the payer is quoted a TRUE figure ("minimum 25.00 USD") rather than none
+     * and never a converted one:
+     * - the list figure (read within FRESH_SECONDS) when no refusal of this total stands, or
+     *   when the list was fetched after it (Liddie's newer word; a lower one already deleted
+     *   the refusal);
+     * - otherwise the standing refusal's own USD minimum (its anchor): an older list may
+     *   predate a raise, so it is never quoted against a newer refusal.
+     * Null when neither is known. Display only: it never changes whether the coin is disabled.
+     *
+     * @param array{list: MinimumThreshold, view: array{at: int, cents: int|null}|null, figure: mixed, marker: mixed} $state
+     * @param array{at: int, units: int, usd: int|null, min: int|null}|null $marker The refusal record that covers this total, if any
+     */
+    private static function publishedUsd(array $state, ?array $marker): ?string
+    {
+        if ($state['list']->currency === 'USD') {
+            // A USD store already quotes the list or the stated figure in its own currency.
+            return null;
+        }
+        $view = $state['view'];
+        if ($view !== null && $view['cents'] !== null && ($marker === null || $view['at'] > $marker['at'])) {
+            return Decimal::fromUnits($view['cents'], 2);
+        }
+
+        return $marker === null || $marker['usd'] === null ? null : Decimal::fromUnits($marker['usd'], 2);
     }
 
     /**

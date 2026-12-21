@@ -29,6 +29,9 @@ final class PaymentSnapshot
     private const TICKER = '/^[A-Z0-9_]{2,20}$/D';
     private const PAYMENT_ID = '/^[0-9a-fA-F]{24}$/D';
 
+    /** Statuses that mean money arrived for the payment: their Received is never zero. */
+    private const MONEY_RECEIVED = [CustomerStatus::Paid, CustomerStatus::PartiallyPaid, CustomerStatus::Underpaid, CustomerStatus::UnderReview];
+
     public readonly ?string $requested;
     public readonly ?string $received;
     public readonly ?string $coin;
@@ -51,7 +54,11 @@ final class PaymentSnapshot
     ) {
         LiddieClient::assertPaymentId($paymentId);
         $this->requested = self::figure($requested);
-        $this->received = self::figure($received);
+        $received = self::figure($received);
+        // A status that means money arrived (Paid, Partially paid, Underpaid, Under review) with a
+        // Received of zero is a stale or incomplete read, not a figure: it reads as unknown
+        // (Terms::FIGURE_NOT_CONFIRMED), never as "Received 0" next to "your payment was received".
+        $this->received = $received !== null && !Decimal::isPositive($received) && \in_array($status, self::MONEY_RECEIVED, true) ? null : $received;
         $this->coin = $coin !== null && preg_match(self::TICKER, $coin) === 1 ? $coin : null;
     }
 
@@ -145,7 +152,7 @@ final class PaymentSnapshot
         $snapshot = new self($paymentId, $status, $requested, $received, $coin, $recordedAt);
         // A figure or coin the constructor had to drop means the text was not ours.
         if (($requested === null) !== ($snapshot->requested === null)
-            || ($received === null) !== ($snapshot->received === null)
+            || ($received === null) !== (self::figure($received) === null)
             || $snapshot->coin !== $coin) {
             return null;
         }

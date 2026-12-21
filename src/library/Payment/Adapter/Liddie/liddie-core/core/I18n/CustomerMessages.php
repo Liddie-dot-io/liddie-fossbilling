@@ -214,7 +214,8 @@ final class CustomerMessages
      *     "return to the payment page".
      * @param bool $orderClosed True when the platform closed the order because this payment
      *     ended unpaid (Port\ClosesUnpaidOrders): Expired and Cancelled then say the order was
-     *     closed and must be placed again. Ignored in the invoice context.
+     *     closed and must be placed again. Ignored in the invoice context. ReturnView::message()
+     *     never passes it after a failed read (the _CHECK_AGAIN sentence wins there).
      * @param bool $paymentOffered False when the page offers no payment step (ReturnView::
      *     mayOfferPayment() false, for example after a failed read): Awaiting payment, Partially
      *     paid, Expired and Cancelled then use their _CHECK_AGAIN sentence, which promises no
