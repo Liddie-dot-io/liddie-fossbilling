@@ -59,6 +59,7 @@ final class PaymentFlowTest extends TestCase
             self::assertSame(CheckoutView::STATUS, $view->kind, (string) $coin);
             self::assertSame('success', $view->tone);
             self::assertSame('Thank you. Your payment was received and your invoice is paid.', $view->message);
+            self::assertSame('Paid', $view->label, 'The status heading, as on every other status view');
             self::assertSame([], $view->coins, 'No picker on a paid invoice');
         }
         self::assertSame([], $this->h->transport->requests);
@@ -307,7 +308,12 @@ final class PaymentFlowTest extends TestCase
         self::assertSame([], $this->h->billing->applied);
     }
 
-    public function testOnAFreshCacheAEuroInvoiceDisablesWhatTheRateBandProvesAndShowsNoUsdFigure(): void
+    /**
+     * Core 802131a: on a cold cache a EUR invoice knows no EUR figure. A disabled coin is quoted
+     * with Liddie's own USD minimum ("Minimum 25.00 USD"), never a figure converted at a guessed
+     * rate; a coin that is only possibly below shows no figure.
+     */
+    public function testOnAFreshCacheAEuroInvoiceDisablesWhatTheRateBandProvesAndQuotesLiddiesUsdFigure(): void
     {
         $this->h->billing->add(8, '10.00', 'EUR');
 
@@ -317,9 +323,38 @@ final class PaymentFlowTest extends TestCase
         self::assertSame(['BTC', 'USDT_TRC20'], $view->blocked, '10 EUR is under 25 USD / 1.6 = 15.63 EUR: certainly below');
         foreach ($view->minimums as $ticker => $hint) {
             self::assertSame('EUR', $hint->currency, $ticker);
-            self::assertNull($hint->amount, 'No EUR figure is known before Liddie stated one, and a USD one is never shown: ' . $ticker);
+            self::assertNull($hint->amount, 'No EUR figure is known before Liddie stated one, and none is converted: ' . $ticker);
         }
+        self::assertSame(['amount' => '25.00', 'currency' => 'USD'], $view->minimums['BTC']->quote());
+        self::assertNull($view->minimums['ETH']->quote(), 'A coin that is not disabled is never quoted in USD');
         self::assertFalse($view->minimums['ETH']->isDisabled(), '10 EUR may reach 10 USD: never disabled on a guess');
+        $html = (new \LiddieFOSSBilling\Checkout\CheckoutRenderer('https://b.example/', 'https://b.example/p', '10.00', 'EUR', false))->render($view);
+        self::assertSame(2, substr_count($html, '>Minimum 25.00 USD<'), 'Both disabled coins name the minimum Liddie published');
+        self::assertStringNotContainsString('Minimum 10.00 USD', $html, 'ETH is not disabled: no USD line under it');
+        self::assertSame([], $this->h->transport->requests);
+    }
+
+    public function testACoinAskedForOnAColdEuroCacheQuotesLiddiesUsdMinimum(): void
+    {
+        $this->h->billing->add(8, '10.00', 'EUR');
+
+        $view = (new CheckoutFlow($this->h->gateway(['BTC', 'USDT_TRC20', 'LTC'])))->view(8, 'BTC', $this->urls);
+
+        self::assertSame(CheckoutView::REFUSED, $view->kind);
+        self::assertSame(PaymentCreationFailed::BELOW_MINIMUM, $view->reason);
+        self::assertSame('This amount is below the minimum for the selected payment method (minimum 25.00 USD). Please choose another payment method.', $view->message);
+        self::assertSame(['BTC', 'USDT_TRC20', 'LTC'], $view->coins);
+        self::assertSame([], $this->h->transport->requests, 'Refused locally, without a payment request');
+    }
+
+    public function testEveryCoinAskedForOnAColdEuroCacheQuotesThatCoinsUsdMinimum(): void
+    {
+        $this->h->billing->add(8, '3.00', 'EUR');
+
+        $view = (new CheckoutFlow($this->h->gateway(['LTC', 'BTC'])))->view(8, 'BTC', $this->urls);
+
+        self::assertSame(CheckoutView::REFUSED, $view->kind);
+        self::assertSame('This amount is below the minimum for the selected payment method (minimum 25.00 USD). Please choose another payment method.', $view->message);
         self::assertSame([], $this->h->transport->requests);
     }
 
@@ -364,7 +399,7 @@ final class PaymentFlowTest extends TestCase
 
         self::assertSame(CheckoutView::REFUSED, $view->kind);
         self::assertSame([], $view->coins, 'No coin on this page can be paid');
-        self::assertSame('This amount is below the minimum to pay with crypto. Please choose another payment method.', $view->message, 'No coin is chosen; no EUR figure known yet, and never a USD one');
+        self::assertSame('This amount is below the minimum to pay with crypto (minimum 5.00 USD). Please choose another payment method.', $view->message, 'No coin is chosen and no EUR figure is known yet: the lowest USD minimum Liddie published, never a converted one');
         self::assertSame([], $this->h->transport->requests);
     }
 
@@ -434,7 +469,15 @@ final class PaymentFlowTest extends TestCase
         self::assertStringNotContainsString('999', (string) $view->message);
         self::assertStringNotContainsString('GBP', (string) $view->message);
         self::assertStringNotContainsString('four', (string) $view->message);
-        self::assertStringNotContainsString('USD', (string) $view->message);
+        self::assertDoesNotMatchRegularExpression('/\\d EUR/', (string) $view->message, 'No EUR figure from the lie');
+        // A USD figure is only ever Liddie's own minimumUsd of that refusal (MinimumHint::quote()),
+        // never converted. Core follow-up: an anchor the refused total contradicts ("absurd rate",
+        // 0.01 USD for a refused 30.00 EUR) is still quoted; the core should drop it.
+        $usd = \is_numeric($error['minimumUsd'] ?? null) ? number_format((float) $error['minimumUsd'], 2, '.', '') : null;
+        if (str_contains((string) $view->message, 'USD')) {
+            self::assertNotNull($usd);
+            self::assertStringContainsString('(minimum ' . $usd . ' USD)', (string) $view->message);
+        }
         self::assertNotContains('DOGE', $view->blocked, 'A lie never disables another coin');
         $this->h->billing->add(9, '30.00', 'EUR');
         $next = (new CheckoutFlow($this->h->gateway(['LTC', 'DOGE'])))->view(9, null, $this->urls);
@@ -491,7 +534,7 @@ final class PaymentFlowTest extends TestCase
         $view = (new CheckoutFlow($this->h->gateway(['BTC', 'LTC'])))->view(8, 'BTC', $this->urls);
 
         self::assertSame(CheckoutView::REFUSED, $view->kind);
-        self::assertSame('This amount is below the minimum for the selected payment method. Please choose another payment method.', $view->message, 'The GBP figure is never quoted');
+        self::assertSame('This amount is below the minimum for the selected payment method (minimum 25.00 USD). Please choose another payment method.', $view->message, 'The GBP figure is never quoted: Liddie\'s own USD minimum instead');
         self::assertSame(['BTC'], $view->blocked);
 
         $before = \count($this->h->transport->requests);

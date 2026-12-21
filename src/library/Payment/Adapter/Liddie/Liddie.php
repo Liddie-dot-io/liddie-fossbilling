@@ -317,10 +317,11 @@ class Payment_Adapter_Liddie implements FOSSBilling\InjectionAwareInterface
 
     /**
      * FOSSBilling puts "Leave blank to keep the saved credential." both in a saved key's
-     * placeholder and in the help text under the field. A phone-width field cuts the
-     * placeholder mid-sentence, so below the small breakpoint only the help text says it.
-     * Scoped to the four Liddie key fields of this settings page (the description is shown
-     * only here).
+     * placeholder and in the help text under the field, so the page said it twice (and a
+     * phone-width field cut the placeholder mid-sentence). The placeholder is made transparent
+     * at every width: the help text under the field says it once. The "Configured" badge
+     * still marks a saved credential. Scoped to the four Liddie key fields of this settings
+     * page (the description is shown only here).
      */
     private static function narrowFormStyle(): string
     {
@@ -332,6 +333,6 @@ class Payment_Adapter_Liddie implements FOSSBilling\InjectionAwareInterface
             $selectors[] = '#el-' . $field . '::placeholder';
         }
 
-        return '<style>@media (max-width:575.98px){' . implode(',', $selectors) . '{color:transparent}}</style>';
+        return '<style>' . implode(',', $selectors) . '{color:transparent}</style>';
     }
 }

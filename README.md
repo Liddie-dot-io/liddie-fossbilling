@@ -150,8 +150,9 @@ Under PHP-FPM (nginx, most shared hosts), FOSSBilling's `ipn.php` answers a JSON
 with HTTP 200 **before** the gateway processes it (`fastcgi_finish_request`). Liddie then
 never sees the 401 or 503 answers of the extension, so a webhook that could not be
 completed (for example a temporary error while reading the payment back) is not delivered
-again. Nothing is lost: the payment check on every cron run reads back every open payment
-and applies it. On these servers the FOSSBilling cron job is therefore
+again. Nothing is lost: the payment check on every cron run reads back the open payments
+and applies them (a batch per run: half for the newest invoices not checked yet, so a new
+invoice is read on the next run, the rest for those checked longest ago). On these servers the FOSSBilling cron job is therefore
 required, and **Extensions > Liddie** shows a reminder. With Apache `mod_php` the answers
 reach Liddie and it retries as usual.
 
@@ -187,8 +188,8 @@ must not answer 200.
 
 | Symptom | Cause and fix |
 |---------|---------------|
-| A coin is disabled with "Minimum 4.60 EUR", or the payer sees "This amount is below the minimum for the selected payment method (minimum 4.60 EUR)." | Every coin has a minimum payment amount. The payment page reads the published minimums before the payer clicks, disables the coins the invoice cannot reach and shows the minimum in the invoice currency under each one. Until Liddie has stated a minimum in the invoice currency once, a coin is disabled only when the invoice is clearly below it, and no figure is shown. When Liddie refused a total as below the minimum without a usable figure, that coin stays disabled for that total for 30 minutes. A published list that shows a lower minimum lifts both at once. The payer can pick another coin, or the invoice total must be higher. **Extensions > Liddie** lists the minimum of each offered coin in your Liddie display currency, once a payment has confirmed that currency. |
-| The payer sees "This amount is below the minimum to pay with crypto (minimum 4.60 EUR)." (every coin disabled, or no coin offered at checkout) | The invoice total is below the minimum of every offered coin (or, with no coin offered, of every coin), so no payment is started. The figure is the lowest minimum known in the invoice currency (the published list, or the figure Liddie stated in a refusal); the sentence has no figure only while none is known yet in that currency. A link that asks for one coin (`?currency=BTC`) gets that coin's sentence and figure ("for the selected payment method (minimum 23.00 EUR)"). Raise the invoice total or offer a coin with a lower minimum. |
+| A coin is disabled with "Minimum 4.60 EUR", or the payer sees "This amount is below the minimum for the selected payment method (minimum 4.60 EUR)." | Every coin has a minimum payment amount. The payment page reads the published minimums before the payer clicks, disables the coins the invoice cannot reach and shows the minimum in the invoice currency under each one. Until Liddie has stated a minimum in the invoice currency once, a coin is disabled only when the invoice is clearly below it, and it shows Liddie's own USD minimum instead ("Minimum 25.00 USD"), never a figure converted at a guessed rate. When Liddie refused a total as below the minimum without a usable figure, that coin stays disabled for that total for 30 minutes. A published list that shows a lower minimum lifts both at once. The payer can pick another coin, or the invoice total must be higher. **Extensions > Liddie** lists the minimum of each offered coin in your Liddie display currency, once a payment has confirmed that currency. |
+| The payer sees "This amount is below the minimum to pay with crypto (minimum 4.60 EUR)." (every coin disabled, or no coin offered at checkout) | The invoice total is below the minimum of every offered coin (or, with no coin offered, of every coin), so no payment is started. The figure is the lowest minimum known in the invoice currency (the published list, or the figure Liddie stated in a refusal); while none is known yet in that currency, the sentence quotes Liddie's own lowest USD minimum ("(minimum 5.00 USD)"), never a converted figure, and has no figure only when Liddie gave none. A link that asks for one coin (`?currency=BTC`) gets that coin's sentence and figure ("for the selected payment method (minimum 23.00 EUR)"). Raise the invoice total or offer a coin with a lower minimum. |
 | The payer sees "This payment method is not available for invoices in GBP. Please choose another payment method." (with the invoice currency) | The invoice currency is not your Liddie display currency (Liddie takes USD or EUR, and only the display currency of your account). **Extensions > Liddie** shows the refusal; change the display currency in the Liddie dashboard or the **Accepted Currencies** of the gateway. The payment page stops offering the coins for that currency for 15 minutes after a refusal. |
 | The payer sees "This payment method is not available right now." | The keys are missing or wrong, or the Liddie module is deactivated. The FOSSBilling log and **Extensions > Liddie** name the problem. |
 | The payer sees "This amount may be below the minimum for the selected payment method." | Liddie refused the payment without saying why, and the invoice total is close to the published minimum (converted at an estimated exchange rate). The payer can pick another coin, or the invoice total must be higher. |
@@ -215,10 +216,9 @@ must not answer 200.
   0.00 and status "Processed" to **Invoices > Transactions**. Only the transaction that
   applies a confirmed payment carries the amount and pays the invoice; the other rows move
   no money. The adapter cannot prevent or remove them without changing FOSSBilling itself.
-- In the gateway settings, FOSSBilling shows "Leave blank to keep the saved credential." twice
-  under a saved key or secret (as the field placeholder and again as the help line below
-  it). Both come from FOSSBilling's own form for secret fields; the extension only supplies
-  the field label and description.
+- In the gateway settings, FOSSBilling writes "Leave blank to keep the saved credential." both
+  as the placeholder of a saved key or secret and as the help line below it. The extension
+  hides that placeholder for its four key fields, so the sentence shows once (the help line).
 
 ## Deactivate or uninstall
 

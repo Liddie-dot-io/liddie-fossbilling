@@ -31,7 +31,8 @@ final class CheckoutView
      * @param list<array{0: string, 1: string}> $figures For REDIRECT with a partial payment, or STATUS of a payment
      *     that received less than the invoice total: label and value rows ("Received", "Remaining")
      *     shown under the notice or the status sentence.
-     * @param string|null $label For STATUS: the core status word of the payment ("Underpaid"), shown above the sentence.
+     * @param string|null $label The core status word of the payment ("Underpaid", "Paid", "Expired"), shown above the
+     *     sentence: on every STATUS view, and on PAY_AGAIN or CHOOSE after a payment that expired or was cancelled.
      * @param string|null $note For STATUS: shown under the sentence and figures; the core notice that Liddie
      *     could not be read and the status and figures are the last confirmed ones (no payment step is offered).
      */

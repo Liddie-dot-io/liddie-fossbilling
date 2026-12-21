@@ -246,6 +246,25 @@ final class MaintenanceTest extends TestCase
         self::assertTrue($rows[31]['reviewBadge'], 'A paid payment flagged for review says so once');
     }
 
+    /** Round-2 verifier: a held Underpaid invoice showed "Underpaid" and "Under review" side by side. */
+    public function testAHeldUnderpaidInvoiceShowsOneBadgeAndKeepsMarkReviewed(): void
+    {
+        $orders = $this->h->gateway()->orders();
+        $this->h->billing->add(32);
+        $orders->attachPayment('32', '6b2400000000000000000032');
+        $this->h->gateway()->events()->remember('liddie:32:underpaid:6b2400000000000000000032');
+        self::assertTrue($orders->holdForReview('32'));
+
+        $rows = [];
+        foreach ((new Dashboard($this->h->db))->recent() as $row) {
+            $rows[$row['invoiceId']] = $row;
+        }
+
+        self::assertSame('Underpaid', $rows[32]['paymentLabel']);
+        self::assertTrue($rows[32]['needsReview'], 'Mark reviewed is still offered');
+        self::assertFalse($rows[32]['reviewBadge'], 'One badge: Underpaid already says the merchant must act');
+    }
+
     public function testAGatewayStillNamedLiddieGetsTheCoreTitleOnceAndAMerchantTitleIsKept(): void
     {
         $this->h->db->execute('CREATE TABLE pay_gateway (id INTEGER PRIMARY KEY, name TEXT, gateway TEXT)');

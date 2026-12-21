@@ -39,6 +39,8 @@ use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Support\Decimal;
  *   read of the published list, cached, and the figures Liddie stated in its own refusals),
  *   always in the invoice currency. A coin certainly below its minimum is disabled before the
  *   click and shows "Minimum <amount> <currency>"; when every coin is below, the payer is told so.
+ *   The figure is the one in the invoice currency when known, else Liddie's own USD minimum
+ *   for that coin (core MinimumHint::quote(): "Minimum 25.00 USD"), never a converted one.
  *
  * Then:
  * - The merchant offers several coins: the payer picks one first (a GET form back to the
@@ -74,7 +76,8 @@ use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Support\Decimal;
  *   figures, from the stored records alone when Liddie cannot be read (moneyReceivedView()).
  * - The plain link after an expired or cancelled payment read live shows that sentence above the picker.
  * - A refusal is shown as a clear, safe message; a below-minimum refusal quotes the minimum
- *   Liddie stated in the invoice currency (never a USD figure on a EUR invoice), teaches the
+ *   Liddie stated in the invoice currency, else Liddie's own USD figure (MinimumHint::quote(),
+ *   never a figure converted at a guessed rate), teaches the
  *   prefetch (rememberRefusal(): the figure, or a short mark on that total when no usable
  *   figure came back; a fresh lower list overrides both), and leaves the other coins to pick. A refusal caused by the store's setup
  *   (display currency, key) is also recorded for the admin page.
@@ -178,7 +181,7 @@ final class CheckoutFlow
             case CustomerStatus::Processing:
             case CustomerStatus::Underpaid:
             case CustomerStatus::UnderReview:
-                return new CheckoutView(CheckoutView::STATUS, [], null, Text::forStatus($returnedStatus, false), $returnedStatus === CustomerStatus::Processing ? 'info' : 'warning');
+                return new CheckoutView(CheckoutView::STATUS, [], null, Text::forStatus($returnedStatus, false), $returnedStatus === CustomerStatus::Processing ? 'info' : 'warning', label: Text::statusLabel($returnedStatus));
             case CustomerStatus::Expired:
             case CustomerStatus::Cancelled:
                 $closedPayment = $returnedStatus;
@@ -199,7 +202,7 @@ final class CheckoutFlow
         }
         if ($closedPayment !== null && \count($coins) <= 1) {
             // Never start a new payment from the return itself: the payer chooses to pay again.
-            return new CheckoutView(CheckoutView::PAY_AGAIN, [], null, Text::forStatus($closedPayment, true), 'warning');
+            return new CheckoutView(CheckoutView::PAY_AGAIN, [], null, Text::forStatus($closedPayment, true), 'warning', label: Text::statusLabel($closedPayment));
         }
         // With a payment already attached, the payer may be resuming it: the minimums are only
         // shown, never enforced locally (Liddie decides; a funded payment is never blocked).
@@ -210,9 +213,9 @@ final class CheckoutFlow
         if (\count($coins) > 1 && \count($blocked) === \count($coins)) {
             if ($requestedCoin !== null && isset($minimums[$requestedCoin])) {
                 // A coin was asked for (?currency=): its own sentence and the figure Liddie stated for it.
-                $hint = $minimums[$requestedCoin];
+                $quote = $minimums[$requestedCoin]->quote();
 
-                return self::refused(PaymentCreationFailed::BELOW_MINIMUM, Text::belowMinimum($hint->amount, $hint->currency, true, $requestedCoin), self::PAYER_ACTION_TONE);
+                return self::refused(PaymentCreationFailed::BELOW_MINIMUM, Text::belowMinimum($quote['amount'] ?? null, $quote['currency'] ?? null, true, $requestedCoin), self::PAYER_ACTION_TONE);
             }
             [$amount, $currency] = self::lowest($minimums, $this->gateway->minimums()->assess(null, $invoice->currency, $invoice->total));
 
@@ -251,7 +254,7 @@ final class CheckoutFlow
                 $closedPayment ??= $open === null && $order !== null ? $this->closedPaymentStatus($invoiceId, $order) : null;
                 $message = $closedPayment !== null ? Text::forStatus($closedPayment, true) : $stateNotice;
 
-                return new CheckoutView(CheckoutView::CHOOSE, $coins, $preselect, $message, $closedPayment !== null ? 'warning' : ($message !== null ? 'info' : null), null, false, null, null, null, $minimums, null, $blocked);
+                return new CheckoutView(CheckoutView::CHOOSE, $coins, $preselect, $message, $closedPayment !== null ? 'warning' : ($message !== null ? 'info' : null), null, false, null, null, null, $minimums, null, $blocked, label: $closedPayment !== null ? Text::statusLabel($closedPayment) : null);
             }
         }
 
@@ -260,8 +263,9 @@ final class CheckoutFlow
         if ($enforce && $local !== null && $local->isDisabled()) {
             $this->gateway->logger()->log('info', 'Checkout: the invoice total is below the minimum payment; no payment was requested', ['invoiceId' => $invoiceId, 'payCurrency' => $selected ?? 'any']);
             $alternatives = \count($coins) > 1;
+            $quote = $local->quote();
 
-            return new CheckoutView(CheckoutView::REFUSED, $alternatives ? $coins : [], $selected, Text::belowMinimum($local->amount, $local->currency, true, $selected), self::PAYER_ACTION_TONE, null, false, PaymentCreationFailed::BELOW_MINIMUM, null, null, $minimums, null, $blocked);
+            return new CheckoutView(CheckoutView::REFUSED, $alternatives ? $coins : [], $selected, Text::belowMinimum($quote['amount'] ?? null, $quote['currency'] ?? null, true, $selected), self::PAYER_ACTION_TONE, null, false, PaymentCreationFailed::BELOW_MINIMUM, null, null, $minimums, null, $blocked);
         }
 
 
@@ -325,7 +329,7 @@ final class CheckoutFlow
         }
         $status = CustomerStatus::fromOutcome($outcome);
 
-        return new CheckoutView(CheckoutView::STATUS, [], $selected, Text::forStatus($status, false), $outcome === Outcome::Fulfil ? 'success' : 'info');
+        return new CheckoutView(CheckoutView::STATUS, [], $selected, Text::forStatus($status, false), $outcome === Outcome::Fulfil ? 'success' : 'info', label: Text::statusLabel($status));
     }
 
     /**
@@ -625,7 +629,8 @@ final class CheckoutFlow
      * amount among the read, the partial-payment notes and the last confirmed snapshot of that
      * payment (a later read that lost the amount never lowers it); Remaining only when the
      * requested amount is known and larger. The coin and the requested amount come from the
-     * read, else from the snapshot (when Liddie cannot be read). No rows without a known coin or
+     * read, else from the snapshot (when Liddie cannot be read), else the coin is $knownCoin (the
+     * coin the page continues; a snapshot in another coin is then ignored). No rows without a known coin or
      * a usable received figure, and none when the received figure reaches the requested one (a
      * contradiction is never printed as a balance).
      *
@@ -633,10 +638,13 @@ final class CheckoutFlow
      * @param array<array-key, mixed>|null $payment
      * @return list<array{0: string, 1: string}>
      */
-    private function receivedFigures(int $invoiceId, string $paymentId, array $keys, ?array $payment, ?PaymentSnapshot $snapshot = null): array
+    private function receivedFigures(int $invoiceId, string $paymentId, array $keys, ?array $payment, ?PaymentSnapshot $snapshot = null, ?string $knownCoin = null): array
     {
         $snapshot = $snapshot !== null && $snapshot->paymentId === $paymentId ? $snapshot : null;
-        $coin = $payment !== null ? ($payment['currency'] ?? null) : $snapshot?->coin;
+        if ($knownCoin !== null && $snapshot?->coin !== null && $snapshot->coin !== $knownCoin) {
+            $snapshot = null;
+        }
+        $coin = $payment !== null ? ($payment['currency'] ?? null) : ($snapshot->coin ?? $knownCoin);
         $coin = \is_string($coin) && CoinCatalogue::isKnown($coin) ? $coin : null;
         if ($coin === null || ($payment !== null && $snapshot !== null && $snapshot->coin !== null && $snapshot->coin !== $coin)) {
             // A snapshot in another coin than the read is never mixed into its figures.
@@ -816,7 +824,7 @@ final class CheckoutFlow
     private function closedInvoice(InvoiceSnapshot $invoice): ?CheckoutView
     {
         if ($invoice->status === InvoiceSnapshot::PAID) {
-            return new CheckoutView(CheckoutView::STATUS, [], null, Text::forStatus(CustomerStatus::Paid, false), 'success');
+            return new CheckoutView(CheckoutView::STATUS, [], null, Text::forStatus(CustomerStatus::Paid, false), 'success', label: Text::statusLabel(CustomerStatus::Paid));
         }
         if (!$invoice->isUnpaid()) {
             return self::refused(PaymentCreationFailed::ORDER_NOT_PAYABLE, Text::forCreationFailure(new PaymentCreationFailed(PaymentCreationFailed::ORDER_NOT_PAYABLE, 'closed')));
@@ -825,7 +833,7 @@ final class CheckoutFlow
         // still applying it (the scheduled check finishes it). Never start another payment.
         $row = $this->gateway->orders()->row($invoice->id);
         if (($row['state'] ?? null) === InvoiceOrderStore::STATE_PAID) {
-            return new CheckoutView(CheckoutView::STATUS, [], null, Text::forStatus(CustomerStatus::Processing, false), 'info');
+            return new CheckoutView(CheckoutView::STATUS, [], null, Text::forStatus(CustomerStatus::Processing, false), 'info', label: Text::statusLabel(CustomerStatus::Processing));
         }
 
         return null;
@@ -872,10 +880,11 @@ final class CheckoutFlow
                 $blocked = array_values(array_unique([...$blocked, ...array_filter($coins, static fn (string $c): bool => $minimums[$c]->isDisabled())]));
             }
             // The figure comes from the prefetch only (one source): the minimum Liddie just stated
-            // once the core accepted it, else its estimate in the invoice currency, else none.
-            // Never the USD figure on an invoice in another currency, never an unchecked number.
+            // once the core accepted it, else its estimate in the invoice currency, else Liddie's
+            // own USD minimum (MinimumHint::quote()), else none. Never a converted or unchecked number.
             $hint = $selected !== null ? ($minimums[$selected] ?? null) : $this->gateway->minimums()->assess(null, $invoice->currency, $invoice->total);
-            [$amount, $currency] = [$hint?->amount, $hint?->currency];
+            $quote = $hint?->quote();
+            [$amount, $currency] = [$quote['amount'] ?? null, $quote['currency'] ?? null];
         }
         if ($selected !== null && \in_array($reason, [PaymentCreationFailed::BELOW_MINIMUM, PaymentCreationFailed::REJECTED], true) && !\in_array($selected, $blocked, true)) {
             $blocked[] = $selected;
@@ -907,9 +916,14 @@ final class CheckoutFlow
     }
 
     /**
-     * When the reused payment already received part of the amount: what was received and
-     * what is still due, read back from Liddie (display only), or the amount the webhook
-     * recorded when the read-back fails or lies. Null for a payment that received nothing.
+     * When the reused payment already received part of the amount: the partial-payment notice
+     * with what was received and what is still due. The figures are monotonic
+     * (receivedFigures()): the largest received amount among the read of this request, the
+     * core's last confirmed snapshot of that payment (which the return read has just been merged
+     * into, core ReturnView::figures()) and the partial-payment notes, so a stale read that
+     * understates Received never overstates Remaining (the payer could send too much). When
+     * Liddie cannot be read, the recorded figures alone. Null for a payment that received
+     * nothing, or whose figures contradict each other.
      *
      * @return array{0: string, 1: list<array{0: string, 1: string}>}|null The notice and its figure rows.
      */
@@ -918,31 +932,40 @@ final class CheckoutFlow
         if ($coin === null) {
             return null;
         }
-        $received = null;
-        $due = null;
+        $payment = null;
         try {
-            $payment = $this->payment($paymentId);
-            $amount = self::figure(Decimal::field($payment, 'amount'));
-            $paid = self::figure(Decimal::field($payment, 'amountPaid'));
-            $remaining = $amount !== null && $paid !== null && Decimal::isPositive($paid) && Decimal::compare($amount, $paid) > 0 ? Decimal::subtract($amount, $paid) : null;
-            if (($payment['currency'] ?? null) === $coin && $remaining !== null) {
-                $received = $paid;
-                $due = $remaining;
-            }
+            $payment = self::sameId($this->payment($paymentId), $paymentId);
         } catch (ApiFailure $e) {
             $this->gateway->logger()->log('info', 'Checkout: could not read the partial payment back; showing the amount recorded', ['invoiceId' => $invoiceId, 'kind' => $e->kind->value]);
         }
-        if ($received === null) {
-            $prefix = 'liddie:' . $invoiceId . ':partial:' . $paymentId . ':';
-            foreach ($this->gateway->events()->keysForInvoice($invoiceId) as $key) {
-                $amount = self::figure(str_starts_with($key, $prefix) ? substr($key, \strlen($prefix)) : '');
-                if ($amount !== null && Decimal::isPositive($amount) && ($received === null || Decimal::compare($amount, $received) > 0)) {
-                    $received = $amount;
-                }
-            }
+        if ($payment !== null && !self::consistentPartial($payment, $coin)) {
+            // A read in another coin, with an unusable figure or with Received at or above the
+            // requested amount is never shown: the recorded figures stand alone.
+            $payment = null;
         }
+        try {
+            $keys = $this->gateway->events()->keysForInvoice($invoiceId);
+        } catch (\Throwable $e) {
+            $this->gateway->logger()->log('warning', 'Checkout: could not read the recorded notes of the invoice', ['invoiceId' => $invoiceId, 'exception' => $e::class]);
+            $keys = [];
+        }
+        $figures = $this->receivedFigures($invoiceId, $paymentId, $keys, $payment, $this->snapshotOf($invoiceId, $paymentId), $coin);
 
-        return $received === null ? null : [Text::partiallyPaid(), Text::partialFigures($received, $due, $coin)];
+        return $figures === [] ? null : [Text::partiallyPaid(), $figures];
+    }
+
+    /**
+     * A read of a partial payment the page may print: in $coin, with a usable requested amount
+     * and a positive received amount below it.
+     *
+     * @param array<array-key, mixed> $payment
+     */
+    private static function consistentPartial(array $payment, string $coin): bool
+    {
+        $amount = self::figure(Decimal::field($payment, 'amount'));
+        $paid = self::figure(Decimal::field($payment, 'amountPaid'));
+
+        return ($payment['currency'] ?? null) === $coin && $amount !== null && $paid !== null && Decimal::isPositive($paid) && Decimal::compare($amount, $paid) > 0;
     }
 
     /**
@@ -1002,7 +1025,11 @@ final class CheckoutFlow
      * published minimum, or the one Liddie stated with an any-coin refusal) caps the lowest known
      * figure, so the quote is never higher than a minimum the core knows (it is used only when it
      * is above the total too). Without it, the lowest figure Liddie stated for an offered coin is
-     * quoted. No figure at all: the honest sentence without one.
+     * quoted. The comparisons use the figures in the invoice currency only (MinimumHint::$amount):
+     * quotes of different coins can be in different currencies. With no figure in the invoice
+     * currency at all, the lowest of Liddie's own USD minimums (MinimumHint::quote(), all in USD
+     * then) is quoted, the offered coins' first, else the any-coin one. No figure at all: the
+     * honest sentence without one.
      *
      * @param array<string, MinimumHint> $minimums
      * @return array{0: ?string, 1: ?string}
@@ -1023,8 +1050,38 @@ final class CheckoutFlow
         if (!$complete && $anyCoin !== null && $anyCoin->isDisabled() && $anyCoin->amount !== null && ($lowest === null || ($anyCoin->currency === $lowest->currency && Decimal::compare($anyCoin->amount, $lowest->amount ?? '0') < 0))) {
             $lowest = $anyCoin;
         }
+        if ($lowest !== null) {
+            return [$lowest->amount, $lowest->currency];
+        }
 
-        return [$lowest?->amount, $lowest?->currency];
+        // No figure in the invoice currency: Liddie's own USD minimums, compared only among themselves.
+        $usd = self::lowestUsdQuote($minimums);
+        if ($usd === null && $anyCoin !== null && $anyCoin->isDisabled()) {
+            $usd = self::lowestUsdQuote([$anyCoin]);
+        }
+
+        return $usd === null ? [null, null] : [$usd, 'USD'];
+    }
+
+    /**
+     * The lowest USD figure among the quotes (MinimumHint::quote()) that are in USD; null without one.
+     *
+     * @param array<array-key, MinimumHint> $hints
+     */
+    private static function lowestUsdQuote(array $hints): ?string
+    {
+        $lowest = null;
+        foreach ($hints as $hint) {
+            $quote = $hint->quote();
+            if ($quote === null || $quote['currency'] !== 'USD') {
+                continue;
+            }
+            if ($lowest === null || Decimal::compare($quote['amount'], $lowest) < 0) {
+                $lowest = $quote['amount'];
+            }
+        }
+
+        return $lowest;
     }
 
     /** @param 'danger'|'warning' $tone */

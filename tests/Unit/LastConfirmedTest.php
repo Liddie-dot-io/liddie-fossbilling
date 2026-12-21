@@ -119,6 +119,8 @@ final class LastConfirmedTest extends TestCase
         $this->h->script(array_fill(0, 6, Fixtures::ok(Fixtures::payment($status, ['amountPaid' => 0, 'amountPaidExact' => '0']))));
         $first = (new CheckoutFlow($gateway))->view(Fixtures::INVOICE, null, $this->urls, null, true, true);
         self::assertContains($first->kind, [CheckoutView::CHOOSE, CheckoutView::PAY_AGAIN], 'The live read offers to pay again');
+        self::assertSame($label, $first->label, 'The live view carries the status heading too');
+        self::assertStringContainsString('<strong class="liddie-status-label">' . $label . '</strong>', $this->render($first));
 
         $view = $this->failedReturn($gateway);
 
@@ -443,6 +445,34 @@ final class LastConfirmedTest extends TestCase
 
     // The partially paid block
 
+    /**
+     * Core d4b83e4 (ReturnView::figures()): the live partial figures never go down. A stale read
+     * of Received 0.1 after a confirmed 0.3 printed Remaining 0.5, inviting an overpayment; the
+     * page now takes the larger confirmed figure (snapshot, notes) and derives Remaining from it.
+     */
+    public function testALivePartialPaymentNeverShowsALowerReceivedThanConfirmed(): void
+    {
+        $gateway = $this->h->gateway(['DOGE', 'LTC']);
+        $gateway->orders()->attachPayment('7', Fixtures::PAYMENT);
+        $partial = static fn (string $paid): array => Fixtures::payment('PARTIALLY_PAID', ['amount' => 0.6, 'amountExact' => '0.6', 'amountPaid' => (float) $paid, 'amountPaidExact' => $paid]);
+        $this->h->script(array_fill(0, 6, Fixtures::ok($partial('0.3'))));
+        $first = (new CheckoutFlow($gateway))->view(Fixtures::INVOICE, null, $this->urls, null, true, true);
+        self::assertSame([['Received', '0.3 LTC'], ['Remaining', '0.3 LTC']], $first->figures);
+
+        // After the cooldown the return reads again and Liddie answers with a stale 0.1.
+        $this->h->clock->advance(IpnProcessor::RETURN_COOLDOWN_SECONDS + 1);
+        $this->h->script(array_fill(0, 6, Fixtures::ok($partial('0.1'))));
+        $returned = (new CheckoutFlow($gateway))->view(Fixtures::INVOICE, null, $this->urls, null, true, true);
+        self::assertSame(CheckoutView::REDIRECT, $returned->kind);
+        self::assertSame([['Received', '0.3 LTC'], ['Remaining', '0.3 LTC']], $returned->figures, 'Received never goes down; Remaining derived from it');
+
+        // The plain link (the core reuses the open payment) takes the same confirmed figure.
+        $this->h->script(array_fill(0, 6, Fixtures::ok($partial('0.1'))));
+        $plain = (new CheckoutFlow($gateway))->view(Fixtures::INVOICE, null, $this->urls);
+        self::assertSame([['Received', '0.3 LTC'], ['Remaining', '0.3 LTC']], $plain->figures);
+        $this->nothingWasCreatedOrCancelled();
+    }
+
     public function testAPartiallyPaidPaymentIsOneBlockWithTheFiguresAndContinue(): void
     {
         $gateway = $this->h->gateway(['DOGE', 'LTC']);
@@ -503,6 +533,12 @@ final class LastConfirmedTest extends TestCase
         self::assertSame(['23.00', 'EUR'], $lowest->invoke(null, ['LTC' => $below(null), 'BTC' => $below('23.00', 'BTC')], $met), 'An any-coin figure the total meets is never quoted');
         self::assertSame(['23.00', 'EUR'], $lowest->invoke(null, ['LTC' => $below(null), 'BTC' => $below('23.00', 'BTC')], null), 'The figure Liddie stated is quoted when it is the only one');
         self::assertSame([null, null], $lowest->invoke(null, ['LTC' => $below(null), 'BTC' => $below(null, 'BTC')], $below(null, null)), 'No figure at all: the honest sentence');
+
+        // No figure in the invoice currency: Liddie's own USD minimums, compared among themselves only.
+        $usd = static fn (?string $published, ?string $ticker = 'LTC'): MinimumHint => new MinimumHint($ticker, MinimumCheck::BELOW, null, 'EUR', null, $published);
+        self::assertSame(['5.00', 'USD'], $lowest->invoke(null, ['LTC' => $usd('5.00'), 'BTC' => $usd('25.00', 'BTC')], $usd('4.00', null)), 'The offered coins\' USD minimums first');
+        self::assertSame(['4.00', 'USD'], $lowest->invoke(null, ['LTC' => $usd(null), 'BTC' => $usd(null, 'BTC')], $usd('4.00', null)), 'Else the any-coin USD minimum');
+        self::assertSame(['23.00', 'EUR'], $lowest->invoke(null, ['LTC' => $usd('5.00'), 'BTC' => $below('23.00', 'BTC')]), 'A figure in the invoice currency is never compared with a USD one');
     }
 
     // Helpers

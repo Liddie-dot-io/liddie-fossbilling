@@ -288,11 +288,11 @@ final class GlueTest extends TestCase
     }
 
     /**
-     * FOSSBilling's "Leave blank to keep the saved credential." placeholder is cut mid-sentence
-     * in a phone-width key field; the same sentence is the help text under it, so on phones
-     * only the help text shows it, for the four Liddie key fields only.
+     * FOSSBilling's "Leave blank to keep the saved credential." is both the placeholder and the
+     * help text under a saved key field: the page said it twice (and cut the placeholder on
+     * phones). Only the help text shows it, at every width, for the four Liddie key fields only.
      */
-    public function testTheCutCredentialPlaceholderIsHiddenOnPhonesWhereTheHelpTextSaysIt(): void
+    public function testTheCredentialPlaceholderIsHiddenWhereTheHelpTextSaysIt(): void
     {
         $config = \Payment_Adapter_Liddie::getConfig();
         $description = (string) $config['description'];
@@ -304,7 +304,8 @@ final class GlueTest extends TestCase
             $selectors[] = '#gateway-config-' . $field . '::placeholder';
             $selectors[] = '#el-' . $field . '::placeholder';
         }
-        self::assertStringContainsString('<style>@media (max-width:575.98px){' . implode(',', $selectors) . '{color:transparent}}</style>', $description);
+        self::assertStringContainsString('<style>' . implode(',', $selectors) . '{color:transparent}</style>', $description);
+        self::assertStringNotContainsString('@media', $description, 'Every width, not only phones');
         self::assertStringNotContainsString('expires_in_minutes', $description);
     }
 

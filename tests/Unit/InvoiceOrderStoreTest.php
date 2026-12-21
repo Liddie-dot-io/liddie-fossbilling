@@ -145,6 +145,39 @@ final class InvoiceOrderStoreTest extends TestCase
         self::assertNotNull($this->h->row(8)['checked_at'] ?? null, 'An invoice paid elsewhere is marked checked');
     }
 
+    /**
+     * PS 5c9bde1 / core b705eac: invoices a webhook settled as Expired or Underpaid are never
+     * marked checked, so "never checked first, lowest id first" let that backlog fill every
+     * batch and a new invoice whose webhook was lost was never read.
+     */
+    public function testTheScheduledCheckNeverStarvesANewInvoiceBehindOlderNeverCheckedOnes(): void
+    {
+        $ids = range(10, 15);
+        foreach ($ids as $id) {
+            $this->h->billing->add($id);
+            $this->store->attachPayment((string) $id, sprintf('%024x', $id));
+        }
+        // An old Underpaid invoice held for review stays a candidate (on hold).
+        self::assertTrue($this->store->holdForReview('10'));
+        $since = $this->h->clock->now()->modify('-1 day');
+        $listed = fn (int $limit): array => array_map(static fn ($o): string => $o->id, $this->store->findAwaitingPayment($since, $limit));
+
+        self::assertSame(['15'], $listed(1), 'The newest never-checked invoice is read on the next run');
+        self::assertSame(['15', '14', '10'], $listed(3), 'Half the batch for the newest, the rest least recently checked (lowest id first)');
+        self::assertSame(['15', '14', '13', '12', '11', '10'], $listed(50), 'Every candidate once, no duplicates');
+
+        // Once checked, the least recently checked come first: every invoice gets its turn.
+        foreach (array_reverse($ids) as $id) {
+            $this->h->clock->advance(1);
+            $this->store->markChecked((string) $id, $this->h->clock->now());
+        }
+        self::assertSame(['15', '14', '13', '12', '11', '10'], $listed(50), 'Least recently checked first');
+        // A new invoice whose webhook was lost goes ahead of all of them.
+        $this->h->billing->add(16);
+        $this->store->attachPayment('16', sprintf('%024x', 16));
+        self::assertSame(['16', '15'], $listed(2));
+    }
+
     public function testPaymentLookupOnlyKnowsPaymentsThisStoreCreated(): void
     {
         $this->store->attachPayment('7', Fixtures::PAYMENT);

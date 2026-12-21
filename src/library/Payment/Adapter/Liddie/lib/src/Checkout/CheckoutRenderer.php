@@ -52,7 +52,7 @@ final class CheckoutRenderer
 
         if ($view->message !== null) {
             $html .= '<div class="alert alert-' . self::e($view->tone ?? 'info') . ' liddie-message" role="' . ($view->kind === CheckoutView::REFUSED ? 'alert' : 'status') . '">'
-                . ($view->kind === CheckoutView::STATUS && $view->label !== null ? '<strong class="liddie-status-label">' . self::e($view->label) . '</strong>' : '')
+                . ($view->label !== null ? '<strong class="liddie-status-label">' . self::e($view->label) . '</strong>' : '')
                 . self::e($view->message)
                 . ($view->kind === CheckoutView::STATUS ? self::figures($view->figures) : '')
                 . ($view->kind === CheckoutView::STATUS && $view->note !== null ? '<p class="liddie-last-confirmed">' . self::e($view->note) . '</p>' : '') . '</div>';
@@ -113,14 +113,17 @@ final class CheckoutRenderer
 
     /**
      * The line under a coin: its minimum ("Minimum 23.00 EUR", in the invoice currency) when the
-     * total is below or close to it; "Unavailable" for a coin that cannot be picked and has no
-     * figure to explain it; nothing otherwise.
+     * total is below or close to it; for a disabled coin with no figure in the invoice currency,
+     * Liddie's own USD minimum (core MinimumHint::quote(): "Minimum 25.00 USD", never a converted
+     * figure); "Unavailable" for a coin that cannot be picked and has no figure to explain it;
+     * nothing otherwise.
      */
     private function tileNote(CheckoutView $view, string $ticker, bool $disabled): ?string
     {
         $hint = $view->minimums[$ticker] ?? null;
-        if ($hint !== null && $hint->amount !== null && ($disabled || $hint->showsLine())) {
-            $line = Text::minimumLine($hint->amount, $hint->currency);
+        $quote = $hint?->quote();
+        if ($hint !== null && $quote !== null && ($disabled || $hint->showsLine())) {
+            $line = Text::minimumLine($quote['amount'], $quote['currency']);
             if ($line !== null) {
                 return $line;
             }

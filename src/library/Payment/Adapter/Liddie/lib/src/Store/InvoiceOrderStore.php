@@ -209,26 +209,59 @@ final class InvoiceOrderStore implements OrderStore, StoresPaymentSnapshots
     /** The shared core's wording for a settlement on an order that is no longer awaiting payment. */
     private const CORE_ORPHAN_NOTE = '/^Liddie payment ([0-9a-fA-F]{24}) settled in full \(([0-9.]{1,40} ?[A-Z0-9_]{0,20})\), but the order is no longer awaiting payment, so it was not marked as paid\. Review it: ship the order or refund the payer\.$/D';
 
+    /**
+     * The invoices the scheduled reconcile reads this run, in two lanes so none is starved
+     * (core Port\OrderStore::findAwaitingPayment()). Invoices a webhook settled as Expired or
+     * Underpaid stay pending or on hold and are never marked checked, so "never checked first,
+     * lowest id first" let such a backlog fill every batch and a new invoice whose webhook was
+     * lost waited forever:
+     * - the first half of the batch goes to the NEWEST never-checked invoices, so a new invoice
+     *   is read on the next run;
+     * - the rest goes to the least recently checked (never checked counting as oldest, lowest id
+     *   first), so every candidate, Expired and Underpaid ones included, is read within a bounded
+     *   number of runs.
+     */
     public function findAwaitingPayment(\DateTimeImmutable $createdAfter, int $limit): array
     {
-        $rows = $this->db->fetchAll(
-            'SELECT i.invoice_id FROM liddie_invoice i WHERE i.state IN (?, ?) AND i.created_at >= ? '
-            . 'AND EXISTS (SELECT 1 FROM liddie_payment p WHERE p.invoice_id = i.invoice_id) '
-            . 'ORDER BY CASE WHEN i.checked_at IS NULL THEN 0 ELSE 1 END, i.checked_at ASC, i.invoice_id ASC LIMIT ' . max(1, min(100, $limit)),
-            [self::STATE_PENDING, self::STATE_ON_HOLD, self::format($createdAfter)],
-        );
+        $limit = max(1, min(100, $limit));
+        $fresh = $this->awaitingIds($createdAfter, intdiv($limit + 1, 2), 'i.checked_at IS NULL', 'i.invoice_id DESC', []);
+        $rest = $this->awaitingIds($createdAfter, $limit - \count($fresh), '1 = 1', 'CASE WHEN i.checked_at IS NULL THEN 0 ELSE 1 END, i.checked_at ASC, i.invoice_id ASC', $fresh);
         $orders = [];
-        foreach ($rows as $row) {
-            $order = $this->find(Row::str($row['invoice_id']));
+        foreach ([...$fresh, ...$rest] as $invoiceId) {
+            $order = $this->find((string) $invoiceId);
             if ($order !== null && $order->state->canBecomePaid()) {
                 $orders[] = $order;
             } elseif ($order !== null) {
                 // Paid, cancelled or refunded in FOSSBilling: nothing left to reconcile.
-                $this->markChecked(Row::str($row['invoice_id']), $this->clock->now());
+                $this->markChecked((string) $invoiceId, $this->clock->now());
             }
         }
 
         return $orders;
+    }
+
+    /**
+     * One lane of findAwaitingPayment(): pending or held invoices with a payment, created at or
+     * after $createdAfter, matching $condition, in $order, without the ids of $exclude.
+     *
+     * @param 'i.checked_at IS NULL'|'1 = 1' $condition
+     * @param list<int> $exclude
+     * @return list<int>
+     */
+    private function awaitingIds(\DateTimeImmutable $createdAfter, int $limit, string $condition, string $order, array $exclude): array
+    {
+        if ($limit < 1) {
+            return [];
+        }
+        $rows = $this->db->fetchAll(
+            'SELECT i.invoice_id FROM liddie_invoice i WHERE i.state IN (?, ?) AND i.created_at >= ? AND ' . $condition
+            . ($exclude === [] ? '' : ' AND i.invoice_id NOT IN (' . implode(', ', array_fill(0, \count($exclude), '?')) . ')')
+            . ' AND EXISTS (SELECT 1 FROM liddie_payment p WHERE p.invoice_id = i.invoice_id)'
+            . ' ORDER BY ' . $order . ' LIMIT ' . $limit,
+            [self::STATE_PENDING, self::STATE_ON_HOLD, self::format($createdAfter), ...$exclude],
+        );
+
+        return array_map(static fn (array $row): int => Row::int($row['invoice_id']), $rows);
     }
 
     public function markChecked(string $orderId, \DateTimeImmutable $checkedAt): void

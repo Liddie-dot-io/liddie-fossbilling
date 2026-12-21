@@ -232,5 +232,26 @@ $stale = ['amountPaid' => 0, 'amountPaidExact' => '0'] + $endedRead;
 $again = $order === null ? null : $applier->apply($order, $endedPayment, LiddieFOSSBilling\Vendor\Liddie\PluginCore\Service\ReadBackDecision::decide($stale), $stale);
 $check($again !== null && $again->decision->outcome === LiddieFOSSBilling\Vendor\Liddie\PluginCore\Domain\Outcome::Underpaid && $credits($endedInvoice) === 0, 'ended payment, later stale zero: still Underpaid, no credit');
 
+// 12. The scheduled reconcile never starves a new invoice (core b705eac): half the batch for the
+// newest never-checked invoices, the rest least recently checked; held (Underpaid) ones stay candidates.
+sleep(1);
+$since = new DateTimeImmutable('now', new DateTimeZone('UTC'));
+$lane = [];
+foreach (range(1, 4) as $unused) {
+    $id = $newInvoice('7.00');
+    $store($db)->attachPayment((string) $id, $syntheticPaymentId());
+    $lane[] = $id;
+}
+[$la, $lb, $lc, $ld] = $lane;
+$store($db)->holdForReview((string) $la);
+$listed = static fn (int $limit): array => array_map(static fn ($o): int => (int) $o->id, $store($db)->findAwaitingPayment($since, $limit));
+$check($listed(1) === [$ld], 'reconcile: the newest never-checked invoice is read on the next run');
+$check($listed(3) === [$ld, $lc, $la], 'reconcile: half the batch for the newest, the rest least recently checked, a held invoice included');
+$now = new DateTimeImmutable('now', new DateTimeZone('UTC'));
+foreach ([$la, $lb, $lc, $ld] as $i => $id) {
+    $store($db)->markChecked((string) $id, $now->modify('+' . $i . ' seconds'));
+}
+$check($listed(100) === [$la, $lb, $lc, $ld], 'reconcile: once checked, least recently checked first, no duplicates');
+
 echo $failures === 0 ? "ALL PASSED\n" : $failures . " FAILED\n";
 exit($failures === 0 ? 0 : 1);

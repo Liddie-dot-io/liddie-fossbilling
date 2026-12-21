@@ -82,8 +82,10 @@ final class Dashboard
                 'paymentStatus' => $status->value,
                 'paymentLabel' => Text::statusLabel($status),
                 // The review flag gets its own badge only when the payment state does not
-                // already say "Under review" (one word per state, never two).
-                'reviewBadge' => $needsReview && $status !== CustomerStatus::UnderReview,
+                // already say it needs the merchant: "Under review", or "Underpaid" (a held
+                // Underpaid invoice is reviewed as Underpaid, never two badges for one state).
+                // "Mark reviewed" stays for every flagged invoice.
+                'reviewBadge' => $needsReview && !\in_array($status, [CustomerStatus::UnderReview, CustomerStatus::Underpaid], true),
             ];
         }
 

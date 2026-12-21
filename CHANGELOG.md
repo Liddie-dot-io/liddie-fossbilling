@@ -10,6 +10,24 @@ All notable changes to Liddie for FOSSBilling are documented here. The format fo
 
 ### Fixed
 
+- Core bundle b705eac (still 0.3.1). A EUR invoice with no minimum known in EUR yet (cold
+  cache) quotes Liddie's own USD minimum for a disabled coin and in the below-minimum
+  sentence ("Minimum 25.00 USD", "(minimum 5.00 USD)", core `MinimumHint::quote()`) instead
+  of no figure; never a converted one. The lowest figure for "to pay with crypto" still
+  compares figures in the invoice currency only.
+- The scheduled payment check no longer starves a new invoice whose webhook was lost behind
+  older never-checked invoices (Expired or Underpaid ones settled by webhooks are never marked
+  checked): half of each batch goes to the newest never-checked invoices, the rest to the
+  least recently checked (`InvoiceOrderStore::findAwaitingPayment()`).
+- The live partial-payment figures never go down: a stale read that understated Received
+  (and so overstated Remaining) is replaced by the larger last confirmed figure (core
+  snapshot, which the return read is merged into, and the partial-payment notes).
+- Live Paid, Expired and Cancelled views (and Confirming) carry the status heading above the
+  sentence, like Underpaid and the failed-read views. The Liddie admin list shows one badge
+  for a held Underpaid invoice ("Underpaid", not also "Under review"; "Mark reviewed" stays).
+  The gateway settings say "Leave blank to keep the saved credential." once (the help line;
+  the duplicate placeholder is hidden at every width).
+
 - A reload of the return page within the 15-second read-back cooldown after a failed read
   (network failure, or Liddie not knowing the latest payment) no longer shows "You can pay
   the invoice again" with coins whose pick was then refused: it shows the same last
