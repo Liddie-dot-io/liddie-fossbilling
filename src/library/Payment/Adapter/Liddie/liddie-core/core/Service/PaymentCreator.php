@@ -416,6 +416,8 @@ final class PaymentCreator
             'certain' => $certain,
         ]);
 
-        return new PaymentCreationFailed(PaymentCreationFailed::BELOW_MINIMUM, 'The order total is below the minimum for the payment method', $e, $minimum, $certain, $minimumAmount, $minimumCurrency);
+        // A figure the refused total already meets contradicts the refusal: never quoted or learned.
+        return (new PaymentCreationFailed(PaymentCreationFailed::BELOW_MINIMUM, 'The order total is below the minimum for the payment method', $e, $minimum, $certain, $minimumAmount, $minimumCurrency))
+            ->consistentWith($order->currencyCode(), $order->amount);
     }
 }

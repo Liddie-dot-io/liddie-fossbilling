@@ -4,6 +4,9 @@ declare(strict_types=1);
 
 namespace LiddieFOSSBilling\Vendor\Liddie\PluginCore\Service;
 
+use LiddieFOSSBilling\Vendor\Liddie\PluginCore\I18n\Terms;
+use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Support\Decimal;
+
 /**
  * The payment could not be started. `$reason` is a stable code the adapter maps to a
  * translated, generic message for the payer; the details were logged for the merchant.
@@ -62,5 +65,48 @@ final class PaymentCreationFailed extends \RuntimeException
         }
 
         return $this->minimumUsd !== null ? [$this->minimumUsd, 'USD'] : null;
+    }
+
+    /**
+     * This refusal without the figures its own refused total contradicts: Liddie refused
+     * $total, so its minimum is above it. A stated minimum in that currency at or below the
+     * total, or a USD minimum the total is proven to be worth (exactly in USD, at the worst
+     * rate of the 0.8 to 1.6 USD-per-EUR band in EUR; PublishedMinimums::refutesUsdMinimum()),
+     * is out of date or a lie and is dropped, so it is never quoted or learned. Anything else
+     * (an unreadable total, another reason) returns the refusal unchanged.
+     *
+     * @param string $fiatCurrency The order currency.
+     * @param string $total The refused order total, plain decimal in $fiatCurrency.
+     */
+    public function consistentWith(string $fiatCurrency, string $total): self
+    {
+        if ($this->reason !== self::BELOW_MINIMUM) {
+            return $this;
+        }
+        $currency = strtoupper($fiatCurrency);
+        $decimals = Terms::fiatDecimals($currency);
+        $units = Decimal::toUnits($total, $decimals, false);
+        if ($units === null) {
+            return $this;
+        }
+        $amount = $this->minimumAmount;
+        $amountCurrency = $this->minimumCurrency;
+        if ($amount !== null && $amountCurrency !== null && strtoupper($amountCurrency) === $currency) {
+            $stated = Decimal::toUnits($amount, $decimals, true);
+            if ($stated === null || $stated <= $units) {
+                $amount = null;
+                $amountCurrency = null;
+            }
+        }
+        $usd = $this->minimumUsd;
+        $usdCents = $usd === null ? null : Decimal::toUnits($usd, 2, true);
+        if ($usd !== null && ($usdCents === null || PublishedMinimums::refutesUsdMinimum($usdCents, $units, $currency, $decimals))) {
+            $usd = null;
+        }
+        if ($amount === $this->minimumAmount && $usd === $this->minimumUsd) {
+            return $this;
+        }
+
+        return new self($this->reason, $this->getMessage(), $this->getPrevious(), $usd, $this->minimumCertain, $amount, $amountCurrency);
     }
 }

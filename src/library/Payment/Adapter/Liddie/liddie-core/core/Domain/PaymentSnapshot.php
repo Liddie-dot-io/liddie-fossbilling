@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace LiddieFOSSBilling\Vendor\Liddie\PluginCore\Domain;
 
 use LiddieFOSSBilling\Vendor\Liddie\LiddieClient;
+use LiddieFOSSBilling\Vendor\Liddie\PluginCore\I18n\Terms;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Support\Decimal;
 
 /**
@@ -83,18 +84,36 @@ final class PaymentSnapshot
     }
 
     /**
-     * The three figures with the coin, for a label/value list (Terms::REQUESTED, RECEIVED,
-     * REMAINING): "0.5 LTC", the bare amount without a coin, null for an unknown figure (the
-     * adapter leaves that row out; it never prints a guess).
+     * The three figures with the coin TICKER, for a label/value list (Terms::REQUESTED, RECEIVED,
+     * REMAINING): "0.5 LTC", "10 USDT_TRC20", the bare amount without a coin, null for an
+     * unknown figure (the adapter leaves that row out; it never prints a guess). For text a
+     * payer reads use displayFigures(), which prints the coin symbol.
      *
      * @return array{requested: string|null, received: string|null, remaining: string|null}
      */
     public function figures(): array
     {
         return [
-            'requested' => $this->withCoin($this->requested),
-            'received' => $this->withCoin($this->received),
-            'remaining' => $this->withCoin($this->remaining()),
+            'requested' => $this->withCoin($this->requested, $this->coin),
+            'received' => $this->withCoin($this->received, $this->coin),
+            'remaining' => $this->withCoin($this->remaining(), $this->coin),
+        ];
+    }
+
+    /**
+     * figures() with the coin SYMBOL of the Liddie registry (Terms::symbol()): "10 USDT" for
+     * USDT_TRC20, "0.5 LTC"; an unknown ticker is printed as it is. Same rows, same nulls.
+     *
+     * @return array{requested: string|null, received: string|null, remaining: string|null}
+     */
+    public function displayFigures(): array
+    {
+        $symbol = $this->coin === null ? null : Terms::symbol($this->coin);
+
+        return [
+            'requested' => $this->withCoin($this->requested, $symbol),
+            'received' => $this->withCoin($this->received, $symbol),
+            'remaining' => $this->withCoin($this->remaining(), $symbol),
         ];
     }
 
@@ -165,13 +184,13 @@ final class PaymentSnapshot
         return \is_string($value) ? $value : null;
     }
 
-    private function withCoin(?string $amount): ?string
+    private function withCoin(?string $amount, ?string $coin): ?string
     {
         if ($amount === null) {
             return null;
         }
 
-        return $this->coin === null ? $amount : $amount . ' ' . $this->coin;
+        return $coin === null ? $amount : $amount . ' ' . $coin;
     }
 
     private static function figure(?string $amount): ?string

@@ -79,4 +79,15 @@ final class ReturnView
     {
         return $this->lastConfirmed?->figures() ?? ['requested' => null, 'received' => null, 'remaining' => null];
     }
+
+    /**
+     * figures() with the coin symbol instead of the ticker ("10 USDT", not "10 USDT_TRC20";
+     * PaymentSnapshot::displayFigures()), ready to print on a payer page.
+     *
+     * @return array{requested: string|null, received: string|null, remaining: string|null}
+     */
+    public function displayFigures(): array
+    {
+        return $this->lastConfirmed?->displayFigures() ?? ['requested' => null, 'received' => null, 'remaining' => null];
+    }
 }

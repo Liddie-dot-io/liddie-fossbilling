@@ -12,8 +12,9 @@ namespace LiddieFOSSBilling\Vendor\Liddie\PluginCore\Service;
  * - $belowUnits: a total under it is CERTAINLY below the minimum (disable the coin);
  * - $hintUnits: a total under it shows the minimum but keeps the coin selectable
  *   (possibly below: the figure is an estimate);
- * - $aboveUnits: a total at or above it is PROVEN to meet the minimum: the exact figure (a
- *   USD list figure or a stated one) or, in EUR, the worst rate of the 0.8 to 1.6 band.
+ * - $aboveUnits: a total at or above it is PROVEN to meet the minimum: the exact figure (the
+ *   floor a list read in the store currency states, a USD list figure or a stated one) or,
+ *   in EUR, the worst rate of the 0.8 to 1.6 band.
  *   Never an estimate. Null when nothing proves it. A refusal record yields to it only when
  *   the list it comes from was fetched after the refusal (PublishedMinimums).
  *
