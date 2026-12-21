@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="https://raw.githubusercontent.com/Liddie-dot-io/liddie-fossbilling/main/assets/social-preview.png" alt="Liddie x FOSSBilling: accept crypto payments for your FOSSBilling invoices" width="640">
+</p>
+
 # Liddie for FOSSBilling
 
 Accept crypto payments for FOSSBilling invoices with [Liddie](https://liddie.io).
