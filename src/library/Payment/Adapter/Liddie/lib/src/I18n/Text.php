@@ -168,10 +168,12 @@ final class Text
      * @param bool $onPaymentPage True when the view that shows it offers the Liddie checkout
      *     (Continue to payment, or the coin picker): the open states then never say "return to
      *     the payment page", which is where the payer already is.
+     * @param bool $paymentOffered False when the view offers no payment step at all (after a
+     *     failed read): the core's _CHECK_AGAIN sentences, which promise none.
      */
-    public static function forStatus(CustomerStatus $status, bool $onPaymentPage): string
+    public static function forStatus(CustomerStatus $status, bool $onPaymentPage, bool $paymentOffered = true): string
     {
-        return self::message(CustomerMessages::forStatus($status, self::CONTEXT, $onPaymentPage));
+        return self::message(CustomerMessages::forStatus($status, self::CONTEXT, $onPaymentPage, false, $paymentOffered));
     }
 
     /**
@@ -224,6 +226,11 @@ final class Text
             'The payment expired before it was completed. You can pay the invoice again.' => self::t('The payment expired before it was completed. You can pay the invoice again.'),
             'The payment was cancelled. You can pay the invoice again.' => self::t('The payment was cancelled. You can pay the invoice again.'),
             'We could not find a payment for this invoice.' => self::t('We could not find a payment for this invoice.'),
+            // No payment step on the page (a failed read): the sentence promises none.
+            'We have not received your payment yet. If you already sent it, please check again in a moment.' => self::t('We have not received your payment yet. If you already sent it, please check again in a moment.'),
+            'Part of your payment was received, but the invoice total is not covered yet. Please check again in a moment before you send the remaining amount.' => self::t('Part of your payment was received, but the invoice total is not covered yet. Please check again in a moment before you send the remaining amount.'),
+            'The payment expired before it was completed. Please check again in a moment.' => self::t('The payment expired before it was completed. Please check again in a moment.'),
+            'The payment was cancelled. Please check again in a moment.' => self::t('The payment was cancelled. Please check again in a moment.'),
             default => self::t($source),
         };
     }

@@ -104,9 +104,9 @@ final class LastConfirmedTest extends TestCase
     /** @return iterable<string, array{0: string, 1: list<string>, 2: string, 3: string}> */
     public static function endedPayments(): iterable
     {
-        yield 'expired' => ['EXPIRED', ['DOGE', 'LTC'], Terms::STATUS_EXPIRED, CustomerMessages::STATUS_EXPIRED_INVOICE];
-        yield 'expired, one coin' => ['EXPIRED', ['LTC'], Terms::STATUS_EXPIRED, CustomerMessages::STATUS_EXPIRED_INVOICE];
-        yield 'cancelled' => ['CANCELLED', ['DOGE', 'LTC'], Terms::STATUS_CANCELLED, CustomerMessages::STATUS_CANCELLED_INVOICE];
+        yield 'expired' => ['EXPIRED', ['DOGE', 'LTC'], Terms::STATUS_EXPIRED, CustomerMessages::STATUS_EXPIRED_CHECK_AGAIN];
+        yield 'expired, one coin' => ['EXPIRED', ['LTC'], Terms::STATUS_EXPIRED, CustomerMessages::STATUS_EXPIRED_CHECK_AGAIN];
+        yield 'cancelled' => ['CANCELLED', ['DOGE', 'LTC'], Terms::STATUS_CANCELLED, CustomerMessages::STATUS_CANCELLED_CHECK_AGAIN];
     }
 
     /** @param list<string> $coins */
@@ -123,7 +123,7 @@ final class LastConfirmedTest extends TestCase
 
         self::assertSame(CheckoutView::STATUS, $view->kind, 'No picker, no pay-again link after a failed read');
         self::assertSame($label, $view->label);
-        self::assertSame($sentence, $view->message);
+        self::assertSame($sentence, $view->message, 'No "You can pay the invoice again" without a payment step');
         self::assertSame(CustomerMessages::STATUS_LAST_CONFIRMED, $view->note);
         self::assertSame([], $view->coins);
         self::assertNull($view->checkoutUrl);
@@ -349,6 +349,24 @@ final class LastConfirmedTest extends TestCase
     }
 
     /** The payer returns after the read-back cooldown and Liddie answers only with an edge challenge. */
+    public function testAFailedReadOfAPartPaymentStaysPartiallyPaidWithItsFiguresAndNoPaymentStep(): void
+    {
+        $gateway = $this->h->gateway(['DOGE', 'LTC']);
+        $gateway->orders()->attachPayment('7', Fixtures::PAYMENT);
+        $this->h->script(array_fill(0, 6, Fixtures::ok(Fixtures::payment('PARTIALLY_PAID', ['amount' => 0.6, 'amountExact' => '0.6', 'amountPaid' => 0.2, 'amountPaidExact' => '0.2']))));
+        (new CheckoutFlow($gateway))->view(Fixtures::INVOICE, null, $this->urls, null, true, true);
+
+        $view = $this->failedReturn($gateway);
+
+        self::assertSame(CheckoutView::STATUS, $view->kind);
+        self::assertSame(Terms::STATUS_PARTIALLY_PAID, $view->label, 'A stored part payment is never Confirming nor Under review');
+        self::assertSame(CustomerMessages::STATUS_PARTIALLY_PAID_CHECK_AGAIN_INVOICE, $view->message, 'No "Return to the payment page" without a payment step');
+        self::assertSame(CustomerMessages::STATUS_LAST_CONFIRMED, $view->note);
+        self::assertNull($view->checkoutUrl);
+        self::assertNotSame([], $view->figures);
+        $this->nothingWasCreatedOrCancelled();
+    }
+
     private function failedReturn(\LiddieFOSSBilling\LiddieGateway $gateway): CheckoutView
     {
         $this->h->clock->advance(60);

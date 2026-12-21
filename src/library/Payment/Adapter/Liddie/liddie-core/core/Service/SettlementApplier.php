@@ -127,7 +127,7 @@ final class SettlementApplier
     /**
      * The Underpaid note in the panel words: settled short (NOTE_UNDERPAID), or ended after a
      * partial deposit (NOTE_UNDERPAID_ENDED). A zero or missing Received on an ended payment
-     * prints "?": the hold came from an earlier read that showed money.
+     * reads Terms::FIGURE_NOT_CONFIRMED: the hold came from an earlier read that showed money.
      *
      * @param array<string, mixed> $payment
      */
@@ -157,14 +157,12 @@ final class SettlementApplier
     /** @param array<string, mixed> $payment */
     private function fulfil(Order $order, string $paymentId, Decision $decision, array $payment): ApplyResult
     {
-        $received = Decimal::field($payment, 'amountPaid') ?? '?';
-        $currency = self::currency($payment);
-        $paidNote = sprintf(
-            Terms::NOTE_PAID,
-            $paymentId,
-            $received,
-            $currency,
-        );
+        // A fulfil always reports a received amount (ReadBackDecision); a caller-made decision
+        // without one still never prints "?" nor a coin after "not confirmed".
+        $amount = Decimal::field($payment, 'amountPaid');
+        $received = $amount ?? Terms::FIGURE_NOT_CONFIRMED;
+        $currency = $amount === null ? '' : self::currency($payment);
+        $paidNote = self::paidNote(Terms::NOTE_PAID, $paymentId, $received, $currency);
         if ($this->orders->markPaid($order->id, $paymentId)) {
             $this->logger->log('info', 'Order marked as paid', ['orderId' => $order->id, 'paymentId' => $paymentId]);
             $this->noteOnce($order->id, sprintf('paid:%s', $paymentId), $paidNote);
@@ -183,12 +181,7 @@ final class SettlementApplier
         }
         if ($current !== null && $current->state === OrderState::Paid) {
             $this->logger->log('warning', 'A second payment settled for an order that is already paid', ['orderId' => $order->id, 'paymentId' => $paymentId]);
-            $this->noteOnce($order->id, sprintf('extra:%s', $paymentId), sprintf(
-                Terms::NOTE_PAID_AGAIN,
-                $paymentId,
-                $received,
-                $currency,
-            ));
+            $this->noteOnce($order->id, sprintf('extra:%s', $paymentId), self::paidNote(Terms::NOTE_PAID_AGAIN, $paymentId, $received, $currency));
 
             return new ApplyResult($decision, false, false);
         }
@@ -196,12 +189,7 @@ final class SettlementApplier
         $this->logger->log('error', 'A payment settled in full for an order that is no longer awaiting payment', ['orderId' => $order->id, 'paymentId' => $paymentId]);
         // The durable review flag, not only a note: real money arrived for a closed order.
         $this->orders->holdForReview($order->id);
-        $this->noteOnce($order->id, sprintf('orphan:%s', $paymentId), sprintf(
-            Terms::NOTE_PAID_CLOSED_ORDER,
-            $paymentId,
-            $received,
-            $currency,
-        ));
+        $this->noteOnce($order->id, sprintf('orphan:%s', $paymentId), self::paidNote(Terms::NOTE_PAID_CLOSED_ORDER, $paymentId, $received, $currency));
 
         return new ApplyResult($decision, false, false);
     }
@@ -321,11 +309,19 @@ final class SettlementApplier
         return $scale === 0 ? $integer : $integer . '.' . str_pad($fraction, $scale, '0');
     }
 
-    /** "0.25 LTC"; the bare amount without a valid coin; "?" without a usable amount. */
+    /** A paid note ("%2$s %3$s"): without a coin the gap it leaves is closed ("(not confirmed received)"). */
+    private static function paidNote(string $template, string $paymentId, string $received, string $currency): string
+    {
+        $note = sprintf($template, $paymentId, $received, $currency);
+
+        return $currency === '' ? str_replace(['  ', ' )'], [' ', ')'], $note) : $note;
+    }
+
+    /** "0.25 LTC"; the bare amount without a valid coin; Terms::FIGURE_NOT_CONFIRMED without a usable amount. */
     private static function figure(?string $amount, string $currency): string
     {
         if ($amount === null) {
-            return '?';
+            return Terms::FIGURE_NOT_CONFIRMED;
         }
 
         return $currency === '' ? $amount : $amount . ' ' . $currency;

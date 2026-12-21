@@ -16,7 +16,9 @@ use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Service\PaymentCreationFailed;
  * Every sentence that names what the payer pays exists twice: with Terms::ORDER (stores:
  * WooCommerce, PrestaShop, OpenCart) and with Terms::INVOICE (FOSSBilling). An adapter picks
  * its PayerContext once and asks forRefusal(), belowMinimum() and forStatus() for the
- * sentence; the order variants keep the names they shipped with, the invoice variants end in
+ * sentence (on a return or status page ReturnView::message(), which passes forStatus() the
+ * $paymentOffered flag from mayOfferPayment(); a direct forStatus() call must pass false
+ * whenever the page shows no payment step); the order variants keep the names they shipped with, the invoice variants end in
  * _INVOICE. An invoice sentence never says "order" and never "the store" (a billing system
  * has none): the payer contacts support.
  *
@@ -112,6 +114,18 @@ final class CustomerMessages
      * offered on that page. Same sentence in both contexts (it names neither noun).
      */
     public const STATUS_LAST_CONFIRMED = 'We could not check your payment just now. This is its last confirmed status.';
+    /*
+     * The status sentences for a page that offers NO payment step (ReturnView::mayOfferPayment()
+     * false, for example after a failed read): they never promise an action the page does not
+     * offer ("pay again", "return to the payment page"); the payer is asked to check again.
+     * forStatus() with $paymentOffered false picks them. The expired and cancelled ones name
+     * neither noun, so one sentence serves both contexts.
+     */
+    public const STATUS_AWAITING_PAYMENT_CHECK_AGAIN = 'We have not received your payment yet. If you already sent it, please check again in a moment.';
+    public const STATUS_PARTIALLY_PAID_CHECK_AGAIN = 'Part of your payment was received, but the order total is not covered yet. Please check again in a moment before you send the remaining amount.';
+    public const STATUS_PARTIALLY_PAID_CHECK_AGAIN_INVOICE = 'Part of your payment was received, but the invoice total is not covered yet. Please check again in a moment before you send the remaining amount.';
+    public const STATUS_EXPIRED_CHECK_AGAIN = 'The payment expired before it was completed. Please check again in a moment.';
+    public const STATUS_CANCELLED_CHECK_AGAIN = 'The payment was cancelled. Please check again in a moment.';
     public const STATUS_UNKNOWN = 'We could not find a payment for this order.';
     public const STATUS_UNKNOWN_INVOICE = 'We could not find a payment for this invoice.';
 
@@ -201,8 +215,12 @@ final class CustomerMessages
      * @param bool $orderClosed True when the platform closed the order because this payment
      *     ended unpaid (Port\ClosesUnpaidOrders): Expired and Cancelled then say the order was
      *     closed and must be placed again. Ignored in the invoice context.
+     * @param bool $paymentOffered False when the page offers no payment step (ReturnView::
+     *     mayOfferPayment() false, for example after a failed read): Awaiting payment, Partially
+     *     paid, Expired and Cancelled then use their _CHECK_AGAIN sentence, which promises no
+     *     action the page does not offer. ReturnView::message() passes it for the adapter.
      */
-    public static function forStatus(CustomerStatus $status, PayerContext $context = PayerContext::Order, bool $onPaymentPage = false, bool $orderClosed = false): string
+    public static function forStatus(CustomerStatus $status, PayerContext $context = PayerContext::Order, bool $onPaymentPage = false, bool $orderClosed = false, bool $paymentOffered = true): string
     {
         $invoice = $context === PayerContext::Invoice;
         if ($orderClosed && !$invoice) {
@@ -211,6 +229,18 @@ final class CustomerMessages
             }
             if ($status === CustomerStatus::Cancelled) {
                 return self::STATUS_CANCELLED_ORDER_CLOSED;
+            }
+        }
+        if (!$paymentOffered) {
+            $checkAgain = match ($status) {
+                CustomerStatus::AwaitingPayment => self::STATUS_AWAITING_PAYMENT_CHECK_AGAIN,
+                CustomerStatus::PartiallyPaid => $invoice ? self::STATUS_PARTIALLY_PAID_CHECK_AGAIN_INVOICE : self::STATUS_PARTIALLY_PAID_CHECK_AGAIN,
+                CustomerStatus::Expired => self::STATUS_EXPIRED_CHECK_AGAIN,
+                CustomerStatus::Cancelled => self::STATUS_CANCELLED_CHECK_AGAIN,
+                default => null,
+            };
+            if ($checkAgain !== null) {
+                return $checkAgain;
             }
         }
 

@@ -340,12 +340,7 @@ final class CheckoutFlow
         // The recorder keeps what the core reads here, so the page states this very payment
         // without reading it again (one return, one Liddie read).
         $view = $this->gateway->core()->returnHandler()->view((string) $invoiceId);
-        $latest = $order->latestPaymentId();
-        if (!$view->readFailed && $view->status === CustomerStatus::Processing && $latest !== null && $this->gateway->readBacks()->payment($latest) === null) {
-            // "Processing" without any read of the latest payment (Liddie answered that it does
-            // not know it, so the core applied nothing) is not a live answer: the stored state.
-            $view = new ReturnView($view->status, true, $view->lastConfirmed);
-        }
+        // Liddie not knowing the latest payment is a failed read in the core itself (d46136f).
         $this->gateway->logger()->log('info', 'Return page: the payer came back from the Liddie checkout; payment read back', ['invoiceId' => $invoiceId, 'status' => $view->status->value, 'readFailed' => $view->readFailed]);
 
         return $view;
@@ -353,8 +348,8 @@ final class CheckoutFlow
 
     /**
      * Liddie could not be read on the return (core ReturnView::$readFailed): the stored state
-     * with the core notice that it is the last confirmed one, and no payment step at all. For
-     * Underpaid, the last confirmed Received / Remaining (the core snapshot, the partial-payment
+     * with the core notice that it is the last confirmed one, no payment step at all and a
+     * sentence that promises none. For Underpaid and Partially paid, the last confirmed Received / Remaining (the core snapshot, the partial-payment
      * notes and the marker of this invoice; the larger received figure wins).
      */
     private function lastConfirmedView(int $invoiceId, ?Order $order, ReturnView $view): CheckoutView
@@ -362,7 +357,7 @@ final class CheckoutFlow
         $status = $order === null ? $view->status : $this->storedStatus($invoiceId, $order, $view->status);
         $figures = [];
         $latest = $order?->latestPaymentId();
-        if ($status === CustomerStatus::Underpaid && $latest !== null) {
+        if (\in_array($status, [CustomerStatus::Underpaid, CustomerStatus::PartiallyPaid], true) && $latest !== null) {
             try {
                 $keys = $this->gateway->events()->keysForInvoice($invoiceId);
             } catch (\Throwable $e) {
@@ -377,7 +372,8 @@ final class CheckoutFlow
             CheckoutView::STATUS,
             [],
             null,
-            Text::forStatus($status, false),
+            // No payment step on this view: the sentence promises none ("Please check again").
+            Text::forStatus($status, false, false),
             $status === CustomerStatus::Processing ? 'info' : 'warning',
             figures: $figures,
             label: Text::statusLabel($status),

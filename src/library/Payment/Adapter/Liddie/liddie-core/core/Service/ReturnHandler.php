@@ -24,8 +24,10 @@ use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Port\SettingsStore;
  * When Liddie cannot be read (or the plugin is not configured), the page shows the last
  * STORED state instead of a guess: the order's paid state, its review hold, and the last
  * confirmed state of its latest payment (PaymentSnapshots). A stored final state (Underpaid,
- * Under review, Expired, Cancelled) is shown as such; only an order still open reads
- * Processing. That path never offers a payment step (ReturnView::mayOfferPayment()).
+ * Under review, Expired, Cancelled) and a stored part payment (Partially paid) are shown as
+ * such; any other open order reads Processing. Liddie answering that it does not know the
+ * LATEST payment (NotFound) is a failed read too. That path never offers a payment step
+ * (ReturnView::mayOfferPayment()) and its sentences never promise one (ReturnView::message()).
  */
 final class ReturnHandler
 {
@@ -66,7 +68,9 @@ final class ReturnHandler
         }
 
         try {
-            $results = $this->synchronizer->sync(($this->apiFor)($settings), $order, $settings);
+            // The page speaks for the LATEST payment: Liddie not knowing it (NotFound) is a failed
+            // read of it, never a live Processing or the status of an older attempt.
+            $results = $this->synchronizer->sync(($this->apiFor)($settings), $order, $settings, true);
         } catch (ApiFailure $e) {
             // The webhook and the reconcile will settle it; meanwhile the stored state, not a guess.
             $this->logger->log('warning', 'Return page: could not read the payment back: ' . $e->getMessage(), ['orderId' => $orderId, 'kind' => $e->kind->value]);
@@ -74,12 +78,18 @@ final class ReturnHandler
             return $this->stored($order);
         }
 
+        $latest = $results[0] ?? null;
+        if ($latest === null) {
+            // No read of the latest payment at all: a failed read, not a live status.
+            $this->logger->log('warning', 'Return page: the latest payment was not read back', ['orderId' => $orderId]);
+
+            return $this->stored($order);
+        }
         $reloaded = $this->orders->find($orderId) ?? $order;
         if ($reloaded->state === OrderState::Paid) {
             return new ReturnView(CustomerStatus::Paid, false, $this->lastConfirmed($reloaded));
         }
-        $latest = $results[0] ?? null;
-        $status = $latest === null ? CustomerStatus::Processing : CustomerStatus::fromOutcome($latest->decision->outcome, $latest->paymentStatus);
+        $status = CustomerStatus::fromOutcome($latest->decision->outcome, $latest->paymentStatus);
 
         return new ReturnView($status, false, $this->lastConfirmed($reloaded));
     }
@@ -102,18 +112,21 @@ final class ReturnHandler
     /**
      * The stored state as a payer status. Paid comes only from the order's own paid state
      * (handled before): a snapshot never claims it. A clean end the receipt markers contradict
-     * reads Underpaid; one they cannot confirm (the marker store failed) reads Processing.
+     * reads Underpaid; one they cannot confirm (the marker store failed) reads Processing. A
+     * stored part payment stays Partially paid (held or not): it is neither a review nor a
+     * deposit being confirmed, and the page offers no payment step for it after a failed read.
      */
     private function storedStatus(Order $order, ?PaymentSnapshot $snapshot): CustomerStatus
     {
         $stored = $snapshot?->status;
         if ($order->state === OrderState::OnHold) {
-            // The durable review hold: money waits for a person.
-            return $stored === CustomerStatus::Underpaid ? CustomerStatus::Underpaid : CustomerStatus::UnderReview;
+            // The durable review hold: money waits for a person. Underpaid and an open part
+            // payment keep their own word; any other hold is Under review.
+            return \in_array($stored, [CustomerStatus::Underpaid, CustomerStatus::PartiallyPaid], true) ? $stored : CustomerStatus::UnderReview;
         }
 
         return match ($stored) {
-            CustomerStatus::Underpaid, CustomerStatus::UnderReview => $stored,
+            CustomerStatus::Underpaid, CustomerStatus::UnderReview, CustomerStatus::PartiallyPaid => $stored,
             CustomerStatus::Paid => CustomerStatus::UnderReview,
             CustomerStatus::Expired, CustomerStatus::Cancelled => match ($this->receivedForOrder($order)) {
                 false => $stored,

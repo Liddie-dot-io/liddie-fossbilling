@@ -10,6 +10,15 @@ All notable changes to Liddie for FOSSBilling are documented here. The format fo
 
 ### Fixed
 
+- Core d46136f + 13a5589 (still 0.3.1): the core itself treats Liddie not knowing the
+  invoice's latest payment as a failed read, so the local "Processing with no read of the
+  latest payment" workaround in `CheckoutFlow` is removed. After a failed read the sentence
+  never promises a step the page does not offer: Expired and Cancelled read "... Please check
+  again in a moment." instead of "You can pay the invoice again", and a stored part payment
+  stays Partially paid with its last confirmed Received / Remaining and the check-again
+  sentence (`CustomerMessages::*_CHECK_AGAIN`). Admin notes print "not confirmed"
+  (`Terms::FIGURE_NOT_CONFIRMED`) instead of "?".
+
 - The payment page no longer says "Your payment is being confirmed on the network" when the
   payer comes back and Liddie cannot be read (or answers that it does not know the payment,
   which the core applies as nothing) for an invoice whose payment already ended.

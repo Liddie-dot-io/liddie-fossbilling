@@ -33,32 +33,39 @@ final class OrderSynchronizer
     }
 
     /**
+     * @param bool $requireLatest True when the caller describes the order from the LATEST payment
+     *     (the return page): a NotFound for it is then a failed read (the older attempts are still
+     *     read and applied as on any failed read, then the NotFound is thrown), never a skipped
+     *     payment whose place an older attempt or a "Processing" would take. The reconcile keeps the default:
+     *     a payment Liddie does not know is skipped there and the order is still checked.
      * @return list<ApplyResult> One result per payment read, newest first.
-     * @throws ApiFailure Any failure except NotFound (a payment Liddie does not know is skipped).
+     * @throws ApiFailure Any failure except NotFound (a payment Liddie does not know is skipped),
+     *     and NotFound of the latest payment when $requireLatest is true.
      */
-    public function sync(LiddieApi $api, Order $order, Settings $settings): array
+    public function sync(LiddieApi $api, Order $order, Settings $settings, bool $requireLatest = false): array
     {
         $reads = [];
         $paymentIds = array_slice(array_reverse($order->paymentIds), 0, self::MAX_PAYMENTS_PER_ORDER);
+        $latest = $paymentIds[0] ?? null;
+        $latestUnknown = null;
         foreach ($paymentIds as $paymentId) {
             try {
                 $reads[$paymentId] = $api->getPayment($paymentId);
             } catch (ApiFailure $e) {
                 if ($e->kind === ApiFailureKind::NotFound) {
+                    if ($requireLatest && $paymentId === $latest) {
+                        // The older attempts are still read: a settled one pays the order now.
+                        $latestUnknown = $e;
+                    }
                     continue;
                 }
-                // A failed read of an older attempt must not delay what is already known (a
-                // settled newer payment still pays now). Only a clean end is held back: without
-                // the unread attempt, closing the order would be a guess.
-                foreach (array_reverse($reads, true) as $readId => $payment) {
-                    $readId = (string) $readId;
-                    if (\in_array($payment['status'] ?? null, ReadBackDecision::ENDED_STATUSES, true) && ReadBackDecision::largestReceived($payment) === null) {
-                        continue;
-                    }
-                    $this->applyOne($order, $readId, $payment, $settings);
-                }
+                $this->applyKnown($order, $reads, $settings);
                 throw $e;
             }
+        }
+        if ($latestUnknown !== null) {
+            $this->applyKnown($order, $reads, $settings);
+            throw $latestUnknown;
         }
         // Applied oldest first: money seen on an older attempt is recorded (and holds the order)
         // before a newer attempt that ended with nothing could close it.
@@ -68,6 +75,24 @@ final class OrderSynchronizer
         }
 
         return $results;
+    }
+
+    /**
+     * The reads made before a failed read (of an older attempt, or of the latest one Liddie
+     * does not know), applied oldest first. A failed read must not delay what is already known
+     * (a settled payment still pays now). Only a clean end is held back: without the unread
+     * attempt, closing the order would be a guess.
+     *
+     * @param array<string, array<string, mixed>> $reads
+     */
+    private function applyKnown(Order $order, array $reads, Settings $settings): void
+    {
+        foreach (array_reverse($reads, true) as $readId => $payment) {
+            if (\in_array($payment['status'] ?? null, ReadBackDecision::ENDED_STATUSES, true) && ReadBackDecision::largestReceived($payment) === null) {
+                continue;
+            }
+            $this->applyOne($order, (string) $readId, $payment, $settings);
+        }
     }
 
     /** @param array<string, mixed> $payment */

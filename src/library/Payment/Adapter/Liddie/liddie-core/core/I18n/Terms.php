@@ -120,6 +120,12 @@ final class Terms
      * and the admin sentence. Payers read CustomerMessages::STATUS_LAST_CONFIRMED instead.
      */
     public const LAST_CONFIRMED = 'Last confirmed';
+    /**
+     * Written in place of a figure no read confirmed (a merchant note's Received or Remaining
+     * when the read-back gives no usable amount): never "?" and never a guess. Lower case: it
+     * stands where a figure would ("Received: not confirmed.").
+     */
+    public const FIGURE_NOT_CONFIRMED = 'not confirmed';
     public const LAST_CONFIRMED_NOTICE = 'Liddie could not be reached just now. The status and figures shown are the last confirmed ones.';
 
     /** A coin that cannot be chosen right now (not enabled, no wallet, or no minimum known and refused). */
@@ -196,7 +202,7 @@ final class Terms
      * A partial payment the payer can still complete, in the words of the admin order panel
      * rows (STATUS_PARTIALLY_PAID, REQUESTED, RECEIVED, REMAINING): never "x of y received so
      * far". %2$s, %3$s and %4$s are figures with their coin ("0.4797 LTC"; the bare amount when
-     * the read-back names no valid coin, "?" when the read-back gives no usable amount).
+     * the read-back names no valid coin, FIGURE_NOT_CONFIRMED when it gives no usable amount).
      * Example: "Liddie payment 6b23... status: Partially paid. Requested: 0.4797 LTC. Received:
      * 0.2398 LTC. Remaining: 0.2399 LTC. The payer can still send the remaining amount."
      */
@@ -206,7 +212,7 @@ final class Terms
     /**
      * A payment that settled with less than it requested, in the same panel words as
      * NOTE_PARTIALLY_PAID: %2$s Requested, %3$s Received, %4$s Remaining, each a figure with its
-     * coin ("?" when the read-back gives no usable amount). Never "settled underpaid
+     * coin (FIGURE_NOT_CONFIRMED when the read-back gives no usable amount). Never "settled underpaid
      * (received x of y)".
      */
     public const NOTE_UNDERPAID = 'Liddie payment %1$s status: ' . self::STATUS_UNDERPAID . '. '
@@ -216,8 +222,9 @@ final class Terms
      * A payment that ended (expired, cancelled or failed) after part of the amount was received.
      * It is never a clean expiry: the order is held as Underpaid and the payer is not offered a
      * new payment for the full total. %5$s is the status word it ended with (STATUS_EXPIRED or
-     * STATUS_CANCELLED); %2$s to %4$s as in NOTE_UNDERPAID. Received is "?" when the read-back
-     * no longer reports the amount an earlier read-back showed (stale or missing).
+     * STATUS_CANCELLED); %2$s to %4$s as in NOTE_UNDERPAID. Received (and so Remaining) is
+     * FIGURE_NOT_CONFIRMED when the read-back no longer reports the amount an earlier read-back
+     * showed (stale or missing).
      */
     public const NOTE_UNDERPAID_ENDED = 'Liddie payment %1$s status: ' . self::STATUS_UNDERPAID . ' (%5$s after part of the amount was received). '
         . self::REQUESTED . ': %2$s. ' . self::RECEIVED . ': %3$s. ' . self::REMAINING . ': %4$s. '
@@ -452,6 +459,11 @@ final class Terms
             'unknown' => CustomerMessages::STATUS_UNKNOWN,
             'unknownInvoice' => CustomerMessages::STATUS_UNKNOWN_INVOICE,
             'lastConfirmed' => CustomerMessages::STATUS_LAST_CONFIRMED,
+            'awaitingPaymentCheckAgain' => CustomerMessages::STATUS_AWAITING_PAYMENT_CHECK_AGAIN,
+            'partiallyPaidCheckAgain' => CustomerMessages::STATUS_PARTIALLY_PAID_CHECK_AGAIN,
+            'partiallyPaidCheckAgainInvoice' => CustomerMessages::STATUS_PARTIALLY_PAID_CHECK_AGAIN_INVOICE,
+            'expiredCheckAgain' => CustomerMessages::STATUS_EXPIRED_CHECK_AGAIN,
+            'cancelledCheckAgain' => CustomerMessages::STATUS_CANCELLED_CHECK_AGAIN,
             'temporary' => CustomerMessages::TEMPORARY,
             'rejected' => CustomerMessages::REJECTED,
             'testMode' => CustomerMessages::TEST_MODE,

@@ -183,7 +183,7 @@ final class EndedWithMoneyTest extends TestCase
         self::assertSame(InvoiceOrderStore::STATE_ON_HOLD, $this->h->row()['state'] ?? null);
         $ended = array_values(array_filter($this->notes(), static fn (string $n): bool => str_contains($n, 'Underpaid (Expired')));
         self::assertCount(1, $ended);
-        self::assertStringContainsString('Received: ?. Remaining: ?.', $ended[0], 'The note never makes up the lost figure');
+        self::assertStringContainsString('Received: ' . Terms::FIGURE_NOT_CONFIRMED . '. Remaining: ' . Terms::FIGURE_NOT_CONFIRMED . '.', $ended[0], 'The note never makes up the lost figure');
     }
 
     public function testAnEndedPaymentClaimingTheWholeAmountIsUnderReviewWithoutFigures(): void
