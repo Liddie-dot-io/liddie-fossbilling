@@ -122,7 +122,8 @@ class Payment_Adapter_Liddie implements FOSSBilling\InjectionAwareInterface
                 ],
                 GatewayConfig::FIELD_PAY_CURRENCIES => [
                     'multiselect', [
-                        'label' => __trans('Coins offered at checkout'),
+                        // Literal msgid for the extractor; TermsAdoptionTest asserts it is core Terms::ACCEPTED_COINS.
+                        'label' => __trans('Accepted coins'),
                         'description' => __trans('The payer picks one of these coins before paying. Select none to let the payer choose on the Liddie checkout page. Each coin has a minimum payment amount; the Liddie page under Extensions lists it next to each selected coin.'),
                         'multiOptions' => CoinCatalogue::options(),
                     ],

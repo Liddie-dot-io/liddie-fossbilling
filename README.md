@@ -69,7 +69,7 @@ from the first cron run or Liddie page visit on 0.2.0.
 4. Back in the gateway settings:
    - paste the API key and the webhook signing secret into the fields of the mode you use
      (sandbox fields while **Enable Test Mode** is on, live fields when it is off);
-   - choose the **Coins offered at checkout** (none lets the payer choose on the
+   - choose the **Accepted coins** (none lets the payer choose on the
      Liddie checkout page); every coin has a minimum payment amount;
    - optionally set the **Payment lifetime (minutes)**, 1 to 2880 (empty for the Liddie
      default; a lifetime saved in seconds by an earlier release is moved to minutes);
@@ -113,8 +113,16 @@ keeps the saved value.
   not to the bare invoice, and reads the state of the payment there: paid, being confirmed,
   partially paid (with the amount received, the amount remaining and **Continue to
   payment**), expired or cancelled with nothing received (with the coins to pay again), or
-  underpaid (with the amount received and the amount remaining). Nothing is started by the
-  return itself. The return does not go through FOSSBilling's `ipn.php`, so it adds no
+  underpaid (with the amount received and the amount remaining). A partially paid payment is
+  one block: the sentence, Received, Remaining and **Continue to payment**. Nothing is started
+  by the return itself. When Liddie cannot be read at that moment (or answers that it does
+  not know the payment), the page shows the last
+  stored state of the payment (Underpaid, Under review, Expired or Cancelled, never "being
+  confirmed" for a payment that ended) with "We could not check your payment just now. This
+  is its last confirmed status." and, for Underpaid, the last confirmed Received and
+  Remaining; it then offers no payment step at all. The extension keeps those last confirmed
+  figures per invoice (`liddie_invoice.liddie_snapshot`, display only: nothing that decides
+  money reads them). The return does not go through FOSSBilling's `ipn.php`, so it adds no
   transaction to the invoice. Payments started before 0.2.1 keep the return address they
   were created with (`ipn.php`): FOSSBilling records each of those returns as a
   transaction without an amount, and the extension then sends the payer to the same
@@ -176,7 +184,7 @@ must not answer 200.
 | Symptom | Cause and fix |
 |---------|---------------|
 | A coin is disabled with "Minimum 4.60 EUR", or the payer sees "This amount is below the minimum for the selected payment method (minimum 4.60 EUR)." | Every coin has a minimum payment amount. The payment page reads the published minimums before the payer clicks, disables the coins the invoice cannot reach and shows the minimum in the invoice currency under each one. Until Liddie has stated a minimum in the invoice currency once, a coin is disabled only when the invoice is clearly below it, and no figure is shown. When Liddie refused a total as below the minimum without a usable figure, that coin stays disabled for that total for 30 minutes. A published list that shows a lower minimum lifts both at once. The payer can pick another coin, or the invoice total must be higher. **Extensions > Liddie** lists the minimum of each offered coin in your Liddie display currency, once a payment has confirmed that currency. |
-| The payer sees "This amount is below the minimum to pay with crypto." (every coin disabled, or no coin offered at checkout) | The invoice total is below the minimum of every offered coin (or, with no coin offered, of every coin), so no payment is started. Raise the invoice total or offer a coin with a lower minimum. |
+| The payer sees "This amount is below the minimum to pay with crypto (minimum 4.60 EUR)." (every coin disabled, or no coin offered at checkout) | The invoice total is below the minimum of every offered coin (or, with no coin offered, of every coin), so no payment is started. The figure is the lowest minimum known in the invoice currency (the published list, or the figure Liddie stated in a refusal); the sentence has no figure only while none is known yet in that currency. A link that asks for one coin (`?currency=BTC`) gets that coin's sentence and figure ("for the selected payment method (minimum 23.00 EUR)"). Raise the invoice total or offer a coin with a lower minimum. |
 | The payer sees "This payment method is not available for invoices in GBP. Please choose another payment method." (with the invoice currency) | The invoice currency is not your Liddie display currency (Liddie takes USD or EUR, and only the display currency of your account). **Extensions > Liddie** shows the refusal; change the display currency in the Liddie dashboard or the **Accepted Currencies** of the gateway. The payment page stops offering the coins for that currency for 15 minutes after a refusal. |
 | The payer sees "This payment method is not available right now." | The keys are missing or wrong, or the Liddie module is deactivated. The FOSSBilling log and **Extensions > Liddie** name the problem. |
 | The payer sees "This amount may be below the minimum for the selected payment method." | Liddie refused the payment without saying why, and the invoice total is close to the published minimum (converted at an estimated exchange rate). The payer can pick another coin, or the invoice total must be higher. |
@@ -198,6 +206,15 @@ must not answer 200.
   browser tab title stays "Processing Payment..." (the same template's `meta_title` block,
   which the adapter cannot reach); override that template in your client theme
   (`html_custom/`) to change it.
+- FOSSBilling's `ipn.php` records every request it receives as a transaction of the
+  invoice before the gateway runs, so each Liddie webhook delivery adds a row with amount
+  0.00 and status "Processed" to **Invoices > Transactions**. Only the transaction that
+  applies a confirmed payment carries the amount and pays the invoice; the other rows move
+  no money. The adapter cannot prevent or remove them without changing FOSSBilling itself.
+- In the gateway settings, FOSSBilling shows "Leave blank to keep the saved credential." twice
+  under a saved key or secret (as the field placeholder and again as the help line below
+  it). Both come from FOSSBilling's own form for secret fields; the extension only supplies
+  the field label and description.
 
 ## Deactivate or uninstall
 

@@ -13,7 +13,9 @@ use LiddieFOSSBilling\Db\Schema;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Domain\Order;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Domain\OrderState;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Port\Clock;
+use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Domain\PaymentSnapshot;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Port\OrderStore;
+use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Port\StoresPaymentSnapshots;
 
 /**
  * FOSSBilling invoices as the core's orders.
@@ -30,8 +32,12 @@ use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Port\OrderStore;
  * credited. It is flagged for review with a note, and the core writes its own
  * "no longer awaiting payment" note. The total and currency read at the transition are
  * stored, and the credit is refused if the invoice changed before it was applied.
+ *
+ * It also keeps the last confirmed state of the invoice's latest Liddie payment
+ * (StoresPaymentSnapshots, column liddie_invoice.liddie_snapshot): display only, for the
+ * payment page and the admin page when Liddie cannot be read.
  */
-final class InvoiceOrderStore implements OrderStore
+final class InvoiceOrderStore implements OrderStore, StoresPaymentSnapshots
 {
     public const REFERENCE_PREFIX = 'fb-';
 
@@ -302,6 +308,34 @@ final class InvoiceOrderStore implements OrderStore
         } finally {
             $this->db->releaseLock($lock);
         }
+    }
+
+    /**
+     * Replace the invoice's stored snapshot text (the core writes about 200 bytes). A text
+     * longer than the core ever writes is refused: the core logs the failure and keeps going.
+     */
+    public function saveLiddieSnapshot(string $orderId, string $snapshot): void
+    {
+        $invoiceId = $this->requireInvoiceId($orderId);
+        if (\strlen($snapshot) > PaymentSnapshot::MAX_JSON_BYTES) {
+            throw new \InvalidArgumentException('The Liddie payment snapshot is too long');
+        }
+        $now = $this->now();
+        $this->ensureRow($invoiceId, $now);
+        $this->db->execute('UPDATE liddie_invoice SET liddie_snapshot = ? WHERE invoice_id = ?', [$snapshot, $invoiceId]);
+    }
+
+    /** The invoice's stored snapshot text, or null when there is none (the core validates it). */
+    public function loadLiddieSnapshot(string $orderId): ?string
+    {
+        $invoiceId = self::invoiceId($orderId);
+        if ($invoiceId === null) {
+            return null;
+        }
+        $row = $this->db->fetchRow('SELECT liddie_snapshot FROM liddie_invoice WHERE invoice_id = ?', [$invoiceId]);
+        $value = $row['liddie_snapshot'] ?? null;
+
+        return \is_string($value) && $value !== '' ? $value : null;
     }
 
     /** Clear the "needs review" flag after a person looked at the invoice. */

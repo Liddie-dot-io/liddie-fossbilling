@@ -174,6 +174,15 @@ final class Text
         return self::message(CustomerMessages::forStatus($status, self::CONTEXT, $onPaymentPage));
     }
 
+    /**
+     * Shown with the stored status when Liddie could not be read just now (core
+     * CustomerMessages::STATUS_LAST_CONFIRMED): the status and figures are the last confirmed ones.
+     */
+    public static function lastConfirmed(): string
+    {
+        return self::t('We could not check your payment just now. This is its last confirmed status.');
+    }
+
     /** Shown on the payment page while the gateway runs in the sandbox (core Terms::TEST_MODE_NOTICE). */
     public static function testMode(): string
     {

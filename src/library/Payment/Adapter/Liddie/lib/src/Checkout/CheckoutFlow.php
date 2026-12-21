@@ -18,11 +18,13 @@ use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Domain\CustomerStatus;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Domain\Order;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Domain\OrderState;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Domain\Outcome;
+use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Domain\PaymentSnapshot;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Service\MinimumHint;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Service\PaymentCreationFailed;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Service\PaymentBinding;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Service\PaymentCreator;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Service\ReadBackDecision;
+use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Service\ReturnView;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Support\Decimal;
 
 /**
@@ -54,6 +56,12 @@ use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Support\Decimal;
  *   continues with what was received and what remains; an expired or cancelled one says
  *   so above the picker (or above a link to pay again), and never starts a payment by itself.
  *   Pending, underpaid or in-review payments show their sentence and no payment step.
+ * - When that read fails (core ReturnView::$readFailed), the page shows the last STORED state
+ *   (lastConfirmedView()): Underpaid, Under review, Expired or Cancelled as stored (never the
+ *   generic "being confirmed" for an invoice whose payment ended), with the core notice that
+ *   it is the last confirmed status and, for Underpaid, the last confirmed Received / Remaining.
+ *   It never offers a payment step (ReturnView::mayOfferPayment() is false), and a stored
+ *   Underpaid is never replaced by the generic Under review of the hold.
  * - An invoice held for review, or with a payment that ended (expired, cancelled, failed) after
  *   money was received, never offers a payment step on any path (return or plain link): it shows
  *   the Underpaid (or Under review) status with the core sentence and the Received / Remaining
@@ -120,15 +128,20 @@ final class CheckoutFlow
         if ($invoice === null) {
             return self::refused(PaymentCreationFailed::ORDER_NOT_FOUND, Text::forCreationFailure(new PaymentCreationFailed(PaymentCreationFailed::ORDER_NOT_FOUND, 'not found')));
         }
-        $returnedStatus = null;
+        $returnView = null;
         if ($returned && $invoice->isUnpaid()) {
-            $returnedStatus = $this->readBackOnReturn($invoiceId);
+            $returnView = $this->readBackOnReturn($invoiceId);
             // The read-back may just have paid the invoice.
             $invoice = $this->gateway->billing()->invoice($invoiceId) ?? $invoice;
         }
+        $returnedStatus = $returnView?->status;
         $closed = $this->closedInvoice($invoice);
         if ($closed !== null) {
             return $closed;
+        }
+        if ($returnView !== null && $returnView->readFailed) {
+            // Liddie could not be read: the stored state, never a guess and never a payment step.
+            return $this->lastConfirmedView($invoiceId, $this->gateway->orders()->find((string) $invoiceId), $returnView);
         }
         // Money already arrived on a payment that ended, or the invoice is held: never a new
         // payment for the full total (the payer could pay twice). Decided before anything else.
@@ -189,7 +202,13 @@ final class CheckoutFlow
         $blocked = $enforce ? array_values(array_filter($coins, static fn (string $c): bool => $minimums[$c]->isDisabled())) : [];
 
         if (\count($coins) > 1 && \count($blocked) === \count($coins)) {
-            [$amount, $currency] = self::lowest($minimums);
+            if ($requestedCoin !== null && isset($minimums[$requestedCoin])) {
+                // A coin was asked for (?currency=): its own sentence and the figure Liddie stated for it.
+                $hint = $minimums[$requestedCoin];
+
+                return self::refused(PaymentCreationFailed::BELOW_MINIMUM, Text::belowMinimum($hint->amount, $hint->currency, true, $requestedCoin), self::PAYER_ACTION_TONE);
+            }
+            [$amount, $currency] = self::lowest($minimums, $this->gateway->minimums()->assess(null, $invoice->currency, $invoice->total));
 
             // No coin is chosen: every offered coin is below, so the sentence says "to pay with crypto".
             return self::refused(PaymentCreationFailed::BELOW_MINIMUM, Text::belowMinimum($amount, $currency, true, null), self::PAYER_ACTION_TONE);
@@ -307,7 +326,7 @@ final class CheckoutFlow
      * cooldown, the same budget as the IPN return), else the state recorded locally. Null
      * when the invoice has no Liddie payment.
      */
-    private function readBackOnReturn(int $invoiceId): ?CustomerStatus
+    private function readBackOnReturn(int $invoiceId): ?ReturnView
     {
         $orders = $this->gateway->orders();
         $order = $orders->find((string) $invoiceId);
@@ -315,14 +334,91 @@ final class CheckoutFlow
             return null;
         }
         if (!$orders->claimReturnCheck($invoiceId, IpnProcessor::RETURN_COOLDOWN_SECONDS)) {
-            return $this->localStatus($invoiceId, $order);
+            // Throttled, not failed: the state the adapter recorded (the regular path continues).
+            return new ReturnView($this->localStatus($invoiceId, $order), false, null);
         }
         // The recorder keeps what the core reads here, so the page states this very payment
         // without reading it again (one return, one Liddie read).
-        $status = $this->gateway->core()->returnHandler()->handle((string) $invoiceId);
-        $this->gateway->logger()->log('info', 'Return page: the payer came back from the Liddie checkout; payment read back', ['invoiceId' => $invoiceId, 'status' => $status->value]);
+        $view = $this->gateway->core()->returnHandler()->view((string) $invoiceId);
+        $latest = $order->latestPaymentId();
+        if (!$view->readFailed && $view->status === CustomerStatus::Processing && $latest !== null && $this->gateway->readBacks()->payment($latest) === null) {
+            // "Processing" without any read of the latest payment (Liddie answered that it does
+            // not know it, so the core applied nothing) is not a live answer: the stored state.
+            $view = new ReturnView($view->status, true, $view->lastConfirmed);
+        }
+        $this->gateway->logger()->log('info', 'Return page: the payer came back from the Liddie checkout; payment read back', ['invoiceId' => $invoiceId, 'status' => $view->status->value, 'readFailed' => $view->readFailed]);
 
-        return $status;
+        return $view;
+    }
+
+    /**
+     * Liddie could not be read on the return (core ReturnView::$readFailed): the stored state
+     * with the core notice that it is the last confirmed one, and no payment step at all. For
+     * Underpaid, the last confirmed Received / Remaining (the core snapshot, the partial-payment
+     * notes and the marker of this invoice; the larger received figure wins).
+     */
+    private function lastConfirmedView(int $invoiceId, ?Order $order, ReturnView $view): CheckoutView
+    {
+        $status = $order === null ? $view->status : $this->storedStatus($invoiceId, $order, $view->status);
+        $figures = [];
+        $latest = $order?->latestPaymentId();
+        if ($status === CustomerStatus::Underpaid && $latest !== null) {
+            try {
+                $keys = $this->gateway->events()->keysForInvoice($invoiceId);
+            } catch (\Throwable $e) {
+                $this->gateway->logger()->log('warning', 'Return page: could not read the recorded notes of the invoice', ['invoiceId' => $invoiceId, 'exception' => $e::class]);
+                $keys = [];
+            }
+            $figures = $this->receivedFigures($invoiceId, $latest, $keys, null, $view->lastConfirmed);
+        }
+        $this->gateway->logger()->log('info', 'Return page: Liddie could not be read; showing the last confirmed status, no payment step', ['invoiceId' => $invoiceId, 'status' => $status->value]);
+
+        return new CheckoutView(
+            CheckoutView::STATUS,
+            [],
+            null,
+            Text::forStatus($status, false),
+            $status === CustomerStatus::Processing ? 'info' : 'warning',
+            figures: $figures,
+            label: Text::statusLabel($status),
+            note: Text::lastConfirmed(),
+        );
+    }
+
+    /**
+     * The stored status after a failed read: the core's (ReturnHandler, from the order state and
+     * the snapshot), completed with what the adapter itself recorded (Dashboard::paymentStatus()
+     * over the core notes of the invoice). A stored Underpaid always wins over the generic Under
+     * review of a hold or an open Processing; an invoice the core has no snapshot for reads its
+     * recorded end (Under review, Expired, Cancelled; Underpaid when any payment of the invoice
+     * received money). When those records cannot be read, the core's status stands.
+     */
+    private function storedStatus(int $invoiceId, Order $order, CustomerStatus $status): CustomerStatus
+    {
+        if ($status === CustomerStatus::Paid || $status === CustomerStatus::Underpaid) {
+            return $status;
+        }
+        try {
+            $local = $this->localStatus($invoiceId, $order);
+            $keys = $this->gateway->events()->keysForInvoice($invoiceId);
+        } catch (\Throwable $e) {
+            $this->gateway->logger()->log('warning', 'Return page: could not read the recorded state of the invoice', ['invoiceId' => $invoiceId, 'exception' => $e::class]);
+
+            return $status;
+        }
+        if ($local === CustomerStatus::Underpaid) {
+            return CustomerStatus::Underpaid;
+        }
+        if ($status !== CustomerStatus::Processing) {
+            return $status;
+        }
+        $moneyRecorded = array_filter($order->paymentIds, static fn (string $id): bool => self::recorded($invoiceId, $id, $keys, self::MONEY_KEYS)) !== [];
+
+        return match ($local) {
+            CustomerStatus::UnderReview => CustomerStatus::UnderReview,
+            CustomerStatus::Expired, CustomerStatus::Cancelled => $moneyRecorded ? CustomerStatus::Underpaid : $local,
+            default => CustomerStatus::Processing,
+        };
     }
 
     /**
@@ -440,34 +536,67 @@ final class CheckoutFlow
         // The read is checked with the core rule; a held underpaid payment stays Underpaid even
         // when the read lost the amount (stale "0", missing field).
         $decision = $payment === null ? null : ReadBackDecision::endedWithMoney(self::stringKeyed($payment), true);
-        $status = $decision !== null && $decision->outcome === Outcome::Review ? CustomerStatus::UnderReview : CustomerStatus::Underpaid;
-        $figures = $status === CustomerStatus::Underpaid ? $this->receivedFigures($invoiceId, $paymentId, $keys, $payment) : [];
+        // Without a read, the last confirmed state (core snapshot of this payment) completes the
+        // figures; it says Under review only when nothing recorded the payment as Underpaid.
+        $snapshot = $payment === null ? $this->snapshotOf($invoiceId, $paymentId) : null;
+        $status = match (true) {
+            $decision !== null => $decision->outcome === Outcome::Review ? CustomerStatus::UnderReview : CustomerStatus::Underpaid,
+            $snapshot?->status === CustomerStatus::UnderReview && !self::recorded($invoiceId, $paymentId, $keys, ['underpaid']) => CustomerStatus::UnderReview,
+            default => CustomerStatus::Underpaid,
+        };
+        $figures = $status === CustomerStatus::Underpaid ? $this->receivedFigures($invoiceId, $paymentId, $keys, $payment, $snapshot) : [];
         $this->gateway->logger()->log('info', 'Checkout: a payment of this invoice received money and ended; no new payment is offered', ['invoiceId' => $invoiceId, 'paymentId' => $paymentId, 'status' => $status->value]);
 
-        return new CheckoutView(CheckoutView::STATUS, [], null, Text::forStatus($status, false), 'warning', figures: $figures, label: Text::statusLabel($status));
+        return new CheckoutView(CheckoutView::STATUS, [], null, Text::forStatus($status, false), 'warning', figures: $figures, label: Text::statusLabel($status), note: $payment === null ? Text::lastConfirmed() : null);
+    }
+
+    /** The core's last confirmed state of $paymentId (the invoice's latest payment), or null. Never throws. */
+    private function snapshotOf(int $invoiceId, string $paymentId): ?PaymentSnapshot
+    {
+        try {
+            $snapshot = $this->gateway->core()->lastConfirmedPayment((string) $invoiceId);
+        } catch (\Throwable $e) {
+            $this->gateway->logger()->log('warning', 'Checkout: could not read the last confirmed payment state', ['invoiceId' => $invoiceId, 'exception' => $e::class]);
+
+            return null;
+        }
+
+        return $snapshot !== null && $snapshot->paymentId === $paymentId ? $snapshot : null;
     }
 
     /**
-     * Received and Remaining of a payment that received money: the received amount from the read
-     * when it is positive, else the highest amount a partial-payment note recorded; Remaining only
-     * when the requested amount is known and larger. No rows without a known coin or a usable
-     * received figure, and none when the received figure reaches the requested one (a
+     * Received and Remaining of a payment that received money: the largest positive received
+     * amount among the read, the partial-payment notes and the last confirmed snapshot of that
+     * payment (a later read that lost the amount never lowers it); Remaining only when the
+     * requested amount is known and larger. The coin and the requested amount come from the
+     * read, else from the snapshot (when Liddie cannot be read). No rows without a known coin or
+     * a usable received figure, and none when the received figure reaches the requested one (a
      * contradiction is never printed as a balance).
      *
      * @param list<string> $keys
      * @param array<array-key, mixed>|null $payment
      * @return list<array{0: string, 1: string}>
      */
-    private function receivedFigures(int $invoiceId, string $paymentId, array $keys, ?array $payment): array
+    private function receivedFigures(int $invoiceId, string $paymentId, array $keys, ?array $payment, ?PaymentSnapshot $snapshot = null): array
     {
-        $coin = \is_string($payment['currency'] ?? null) && CoinCatalogue::isKnown($payment['currency']) ? $payment['currency'] : null;
-        if ($coin === null || $payment === null) {
+        $snapshot = $snapshot !== null && $snapshot->paymentId === $paymentId ? $snapshot : null;
+        $coin = $payment !== null ? ($payment['currency'] ?? null) : $snapshot?->coin;
+        $coin = \is_string($coin) && CoinCatalogue::isKnown($coin) ? $coin : null;
+        if ($coin === null || ($payment !== null && $snapshot !== null && $snapshot->coin !== null && $snapshot->coin !== $coin)) {
+            // A snapshot in another coin than the read is never mixed into its figures.
+            $snapshot = null;
+        }
+        if ($coin === null) {
             return [];
         }
-        $requested = self::figure(Decimal::field($payment, 'amount'));
-        $received = self::figure(Decimal::field($payment, 'amountPaid'));
+        $requested = self::figure($payment !== null ? Decimal::field($payment, 'amount') : null) ?? self::figure($snapshot?->requested);
+        $received = self::figure($payment !== null ? Decimal::field($payment, 'amountPaid') : null);
         if ($received !== null && !Decimal::isPositive($received)) {
             $received = null;
+        }
+        $stored = self::figure($snapshot?->received);
+        if ($stored !== null && Decimal::isPositive($stored) && ($received === null || Decimal::compare($stored, $received) > 0)) {
+            $received = $stored;
         }
         $prefix = 'liddie:' . $invoiceId . ':partial:' . $paymentId . ':';
         foreach ($keys as $key) {
@@ -815,22 +944,33 @@ final class CheckoutFlow
     }
 
     /**
-     * The lowest minimum of the offered coins, in the invoice currency: only when every coin has
-     * a figure (an unknown one could be lower, and a minimum must never be quoted too high).
+     * The minimum to quote when every offered coin is below its minimum ("to pay with crypto"),
+     * in the invoice currency. With a figure for every coin: the lowest of them. When a coin has
+     * none (Liddie refused this total for it without stating a figure, so its minimum is also
+     * above the total), the any-coin figure the core keeps for this total ($anyCoin: the lowest
+     * published minimum, or the one Liddie stated with an any-coin refusal) caps the lowest known
+     * figure, so the quote is never higher than a minimum the core knows (it is used only when it
+     * is above the total too). Without it, the lowest figure Liddie stated for an offered coin is
+     * quoted. No figure at all: the honest sentence without one.
      *
      * @param array<string, MinimumHint> $minimums
      * @return array{0: ?string, 1: ?string}
      */
-    private static function lowest(array $minimums): array
+    private static function lowest(array $minimums, ?MinimumHint $anyCoin = null): array
     {
         $lowest = null;
+        $complete = true;
         foreach ($minimums as $hint) {
             if ($hint->amount === null) {
-                return [null, null];
+                $complete = false;
+                continue;
             }
             if ($lowest === null || Decimal::compare($hint->amount, $lowest->amount ?? '0') < 0) {
                 $lowest = $hint;
             }
+        }
+        if (!$complete && $anyCoin !== null && $anyCoin->isDisabled() && $anyCoin->amount !== null && ($lowest === null || ($anyCoin->currency === $lowest->currency && Decimal::compare($anyCoin->amount, $lowest->amount ?? '0') < 0))) {
+            $lowest = $anyCoin;
         }
 
         return [$lowest?->amount, $lowest?->currency];

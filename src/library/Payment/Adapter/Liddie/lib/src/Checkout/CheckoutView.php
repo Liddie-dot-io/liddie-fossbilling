@@ -32,6 +32,8 @@ final class CheckoutView
      *     that received less than the invoice total: label and value rows ("Received", "Remaining")
      *     shown under the notice or the status sentence.
      * @param string|null $label For STATUS: the core status word of the payment ("Underpaid"), shown above the sentence.
+     * @param string|null $note For STATUS: shown under the sentence and figures; the core notice that Liddie
+     *     could not be read and the status and figures are the last confirmed ones (no payment step is offered).
      */
     public function __construct(
         public readonly string $kind,
@@ -49,6 +51,7 @@ final class CheckoutView
         public readonly array $blocked = [],
         public readonly array $figures = [],
         public readonly ?string $label = null,
+        public readonly ?string $note = null,
     ) {
     }
 

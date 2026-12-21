@@ -116,9 +116,9 @@
                         <div class="datagrid-title">{{ 'Environment'|trans }}</div>
                         <div class="datagrid-content">
                             {% if gw.environment == 'sandbox' %}
-                                <span class="badge text-nowrap bg-warning-lt">{{ 'Sandbox (test mode)'|trans }}</span>
+                                <span class="badge text-nowrap bg-warning-lt">{{ 'Sandbox (test payments)'|trans }}</span>
                             {% else %}
-                                <span class="badge text-nowrap bg-primary-lt">{{ 'Live'|trans }}</span>
+                                <span class="badge text-nowrap bg-primary-lt">{{ 'Production (real payments)'|trans }}</span>
                             {% endif %}
                         </div>
                     </div>
@@ -133,7 +133,7 @@
                         </div>
                     </div>
                     <div class="datagrid-item liddie-currencies">
-                        <div class="datagrid-title">{{ 'Coins offered'|trans }}</div>
+                        <div class="datagrid-title">{{ 'Accepted coins'|trans }}</div>
                         <div class="datagrid-content">
                             {% if gw.currencies is empty %}
                                 {{ 'Chosen on the Liddie checkout page'|trans }}

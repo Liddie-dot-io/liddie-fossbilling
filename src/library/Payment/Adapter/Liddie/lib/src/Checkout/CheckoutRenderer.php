@@ -54,7 +54,8 @@ final class CheckoutRenderer
             $html .= '<div class="alert alert-' . self::e($view->tone ?? 'info') . ' liddie-message" role="' . ($view->kind === CheckoutView::REFUSED ? 'alert' : 'status') . '">'
                 . ($view->kind === CheckoutView::STATUS && $view->label !== null ? '<strong class="liddie-status-label">' . self::e($view->label) . '</strong>' : '')
                 . self::e($view->message)
-                . ($view->kind === CheckoutView::STATUS ? self::figures($view->figures) : '') . '</div>';
+                . ($view->kind === CheckoutView::STATUS ? self::figures($view->figures) : '')
+                . ($view->kind === CheckoutView::STATUS && $view->note !== null ? '<p class="liddie-last-confirmed">' . self::e($view->note) . '</p>' : '') . '</div>';
         }
 
         $html .= match ($view->kind) {
@@ -169,6 +170,9 @@ final class CheckoutRenderer
         if (preg_match('#^https://[^\s"<>]+$#iD', $url) !== 1) {
             return '<p class="liddie-intro">' . self::e(Text::forCreationFailure(new PaymentCreationFailed(PaymentCreationFailed::TEMPORARY, 'no checkout link'))) . '</p>';
         }
+        if ($view->resumed && $view->notice !== null) {
+            return $this->continuePartial($view, $url);
+        }
         $html = '';
         if ($view->notice !== null) {
             $html .= '<div class="alert alert-warning liddie-message liddie-notice" role="status">' . self::e($view->notice) . self::figures($view->figures) . '</div>';
@@ -190,6 +194,26 @@ final class CheckoutRenderer
         }
 
         return $html;
+    }
+
+    /**
+     * A payment that already received part of the amount, continued: ONE block with the core
+     * sentence, what was received and what remains, the coin and Continue to payment (no second
+     * "already started" sentence). Never redirected automatically.
+     */
+    private function continuePartial(CheckoutView $view, string $url): string
+    {
+        $coin = $view->selected !== null && CoinCatalogue::isKnown($view->selected)
+            ? '<div class="liddie-selected">' . $this->coinIcon($view->selected, 24) . '<span>' . self::e(CoinCatalogue::label($view->selected)) . '</span></div>'
+            : '';
+
+        return '<div class="alert alert-warning liddie-message liddie-notice liddie-partial" role="status">'
+            . '<p class="liddie-partial-text">' . self::e($view->notice ?? '') . '</p>'
+            . self::figures($view->figures)
+            . '<div class="liddie-partial-pay">' . $coin
+            . '<div class="liddie-actions"><a class="btn btn-primary liddie-continue" rel="noopener noreferrer" href="' . self::e($url) . '">' . self::e(Text::checkout('continue')) . '</a></div>'
+            . '</div></div>'
+            . '<p class="liddie-hint">' . self::e(Text::checkout('network_fee')) . '</p>';
     }
 
     /**
@@ -258,6 +282,10 @@ final class CheckoutRenderer
             . '@media (max-width:575.98px){.liddie-actions .btn{width:100%}}'
             . '.liddie-switch{display:flex;flex-wrap:wrap;gap:.5rem}'
             . '.liddie-selected{display:flex;align-items:center;gap:.5rem;margin-bottom:.75rem;font-weight:600}'
+            . '.liddie-last-confirmed{margin:.6rem 0 0;font-size:.9rem}'
+            . '.liddie-partial-text{margin:0}'
+            . '.liddie-partial-pay{margin-top:.85rem;padding-top:.75rem;border-top:1px solid var(--bs-warning-border-subtle,#ffe69c)}'
+            . '.liddie-partial-pay .liddie-selected{margin-bottom:.6rem}'
             . '.liddie-hint{font-size:.85rem;color:var(--bs-secondary-color,#6c757d);margin-bottom:1rem}'
             . '.liddie-foot{font-size:.8rem;color:var(--bs-secondary-color,#6c757d);margin:1rem 0 0}'
             . '</style>';

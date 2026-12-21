@@ -17,7 +17,7 @@ namespace LiddieFOSSBilling\Db;
  * - liddie_note:    private merchant notes, shown in the Liddie admin page.
  * - liddie_meta:    the per-install store id and store-level alerts.
  *
- * Columns added in 0.1.1 are added to existing installs by ensure() (COLUMNS).
+ * Columns added after 0.1.0 are added to existing installs by ensure() (COLUMNS).
  */
 final class Schema
 {
@@ -45,6 +45,9 @@ final class Schema
      * - paid_amount / paid_currency: the invoice total and currency the settling payment was
      *   verified against when the invoice moved to paid. The credit is refused if they changed.
      * - return_checked_at: the last read-back triggered by the payer return URL (throttle).
+     * - liddie_snapshot (0.2.2): the last confirmed state of the invoice's latest Liddie payment
+     *   (core Domain\PaymentSnapshot JSON, about 200 bytes). Display only: shown when Liddie
+     *   cannot be read, never used to decide money.
      *
      * @var array<string, array{mysql: string, sqlite: string}>
      */
@@ -52,6 +55,7 @@ final class Schema
         'paid_amount' => ['mysql' => 'VARCHAR(24) NULL', 'sqlite' => 'TEXT NULL'],
         'paid_currency' => ['mysql' => 'CHAR(3) NULL', 'sqlite' => 'TEXT NULL'],
         'return_checked_at' => ['mysql' => 'DATETIME NULL', 'sqlite' => 'TEXT NULL'],
+        'liddie_snapshot' => ['mysql' => 'TEXT NULL', 'sqlite' => 'TEXT NULL'],
     ];
 
     private static function addMissingColumns(Database $db): void

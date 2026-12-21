@@ -123,12 +123,14 @@ final class EndedWithMoneyTest extends TestCase
         $this->scriptRepeated(Fixtures::payment('EXPIRED', ['amountPaid' => 0.2, 'amountPaidExact' => '0.2']));
         (new CheckoutFlow($gateway))->view(Fixtures::INVOICE, null, $this->urls, null, true, true);
 
-        // Liddie cannot be read any more: the stored state alone decides.
+        // Liddie cannot be read any more: the stored state alone decides, with the last
+        // confirmed figures (core snapshot of that payment) and the last-confirmed notice.
         $this->h->script(array_fill(0, 20, ScriptedTransport::edgeChallenge()));
         foreach ([[null, false], ['LTC', false], [null, true]] as [$coin, $returned]) {
             $view = (new CheckoutFlow($gateway))->view(Fixtures::INVOICE, $coin, $this->urls, null, true, $returned);
 
-            $this->assertUnderpaidView($view, []);
+            $this->assertUnderpaidView($view, [['Received', '0.2 LTC'], ['Remaining', '0.3 LTC']]);
+            self::assertSame(CustomerMessages::STATUS_LAST_CONFIRMED, $view->note, 'The payer is told these are the last confirmed figures');
         }
         $this->noPaymentWasCreatedOrCancelled();
         self::assertSame([Fixtures::PAYMENT], $gateway->orders()->find('7')?->paymentIds);

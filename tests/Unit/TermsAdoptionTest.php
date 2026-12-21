@@ -153,6 +153,32 @@ final class TermsAdoptionTest extends TestCase
     }
 
     /**
+     * The admin page's Environment badge and coin list, and the gateway form's coin field, are
+     * the core labels (Terms::ENVIRONMENT_SANDBOX / ENVIRONMENT_PRODUCTION / ACCEPTED_COINS), as
+     * literal msgids for the extractors (Twig |trans, __trans()).
+     */
+    public function testTheAdminEnvironmentAndCoinLabelsAreTheCoreTerms(): void
+    {
+        $twig = (string) file_get_contents(self::SOURCE . '/modules/Liddie/templates/admin/mod_liddie_index.html.twig');
+        self::assertStringContainsString("{{ '" . Terms::ENVIRONMENT . "'|trans }}", $twig);
+        self::assertStringContainsString("{{ '" . Terms::ENVIRONMENT_SANDBOX . "'|trans }}", $twig);
+        self::assertStringContainsString("{{ '" . Terms::ENVIRONMENT_PRODUCTION . "'|trans }}", $twig);
+        self::assertStringContainsString("{{ '" . Terms::ACCEPTED_COINS . "'|trans }}", $twig);
+        $adapter = (string) file_get_contents(self::SOURCE . '/library/Payment/Adapter/Liddie/Liddie.php');
+        self::assertStringContainsString("'label' => __trans('" . Terms::ACCEPTED_COINS . "')", $adapter);
+    }
+
+    /** The review outcome of a webhook names the core review label, and the payer notice is the core one. */
+    public function testTheReviewNoteAndTheLastConfirmedNoticeAreTheCoreTerms(): void
+    {
+        $ipn = (string) file_get_contents(self::SOURCE . '/library/Payment/Adapter/Liddie/lib/src/Ipn/IpnProcessor.php');
+        self::assertStringContainsString('Terms::REVIEW_LABEL', $ipn);
+        self::assertStringNotContainsString('needs review', $ipn);
+        self::assertSame(CustomerMessages::STATUS_LAST_CONFIRMED, Text::lastConfirmed());
+        self::assertSame(Terms::shopperMessages()['lastConfirmed'], Text::lastConfirmed());
+    }
+
+    /**
      * No local variant of a term-table concept is left anywhere the merchant or the payer reads
      * the adapter: its PHP, its templates (.twig, .tpl), its manifests and XML, the README and the
      * docs. The bundled core (liddie-core/) is the table itself and is not scanned.
@@ -196,6 +222,12 @@ final class TermsAdoptionTest extends TestCase
             'Remaining: :due',
             'Still to pay',
             'Outstanding',
+            // Core 0.3.1: the admin environment badge and the coin list use the core labels.
+            'Sandbox (test mode)',
+            "'Live'|trans",
+            'Coins offered',
+            // Core 0.3.1: the review state is "Under review" (Terms::REVIEW_LABEL) in the IPN note too.
+            's needs review.',
         ];
         $payerOnly = [
             // The order variants of the payer sentences never appear in this adapter's source.

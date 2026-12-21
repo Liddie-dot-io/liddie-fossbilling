@@ -165,6 +165,13 @@ $check($store($db)->find((string) $third)?->state->canBecomePaid() === false, 'c
 // 8. The 0.1.1 columns exist on MariaDB (added to an existing install by Schema::ensure).
 $columns = array_column($di['dbal']->fetchAllAssociative('SHOW COLUMNS FROM liddie_invoice'), 'Field');
 $check(array_diff(['paid_amount', 'paid_currency', 'return_checked_at'], $columns) === [], 'schema: the 0.1.1 columns are present');
+$check(in_array('liddie_snapshot', $columns, true), 'schema: the 0.2.2 snapshot column is present');
+
+// 8b. The last confirmed payment state (core StoresPaymentSnapshots) round-trips on MariaDB.
+$snapInvoice = $newInvoice('6.00');
+$snapText = '{"v":1,"p":"' . $syntheticPaymentId() . '","s":"underpaid","rq":"0.5","rc":"0.2","c":"LTC","t":1766000000}';
+$store($db)->saveLiddieSnapshot((string) $snapInvoice, $snapText);
+$check($store($db)->loadLiddieSnapshot((string) $snapInvoice) === $snapText && $store($db)->loadLiddieSnapshot('999999999') === null, 'snapshot store: one text per invoice, none for another');
 
 // 9. A settled payment for an invoice cancelled, refunded or already paid in FOSSBilling is never credited.
 foreach (['canceled', 'refunded', 'paid'] as $fbStatus) {

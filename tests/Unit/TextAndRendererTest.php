@@ -97,7 +97,7 @@ final class TextAndRendererTest extends TestCase
         self::assertSame([['Received', '0.3 USDT']], Text::partialFigures('0.3', null, 'USDT_TRC20'), 'No Remaining row when the due amount is unknown');
         $renderer = new CheckoutRenderer('https://b.example/a/', 'https://b.example/p', '49.90', 'EUR', true);
         $html = $renderer->render(new CheckoutView(CheckoutView::REDIRECT, ['LTC'], 'LTC', null, null, 'https://sandbox.liddie.io/i/abc', true, null, null, null, [], Text::partiallyPaid(), [], [['Received', '0.3 LTC'], ['Remaining', '<b>1</b> LTC']]));
-        self::assertStringContainsString('Send the remaining amount from the Liddie checkout page.<dl class="liddie-figures"><div><dt>Received</dt><dd>0.3 LTC</dd></div><div><dt>Remaining</dt><dd>&lt;b&gt;1&lt;/b&gt; LTC</dd></div></dl></div>', $html);
+        self::assertStringContainsString('Send the remaining amount from the Liddie checkout page.</p><dl class="liddie-figures"><div><dt>Received</dt><dd>0.3 LTC</dd></div><div><dt>Remaining</dt><dd>&lt;b&gt;1&lt;/b&gt; LTC</dd></div></dl>', $html);
         self::assertStringNotContainsString('Received:', $html, 'The figures are no longer inline in the sentence');
         $plain = $renderer->render(new CheckoutView(CheckoutView::REDIRECT, ['LTC'], 'LTC', null, null, 'https://sandbox.liddie.io/i/abc', false, null, null, null, [], Text::previousPaymentClosed()));
         self::assertStringNotContainsString('liddie-figures">', $plain, 'No empty list on a notice without figures');
