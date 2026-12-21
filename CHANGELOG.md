@@ -10,6 +10,14 @@ All notable changes to Liddie for FOSSBilling are documented here. The format fo
 
 ### Fixed
 
+- A reload of the return page within the 15-second read-back cooldown after a failed read
+  (network failure, or Liddie not knowing the latest payment) no longer shows "You can pay
+  the invoice again" with coins whose pick was then refused: it shows the same last
+  confirmed view (stored status, notice, last confirmed Received / Remaining, check-again
+  sentence, no payment step) until a read succeeds (`ReturnReadOutcome`, key
+  `liddie:<invoice>:readfailed` in `liddie_event`; the legacy `ipn.php` return records it
+  too). A store that cannot tell offers nothing. The plain invoice link whose latest payment
+  cannot be read shows that view instead of a picker that could only be refused.
 - Core d46136f + 13a5589 (still 0.3.1): the core itself treats Liddie not knowing the
   invoice's latest payment as a failed read, so the local "Processing with no read of the
   latest payment" workaround in `CheckoutFlow` is removed. After a failed read the sentence

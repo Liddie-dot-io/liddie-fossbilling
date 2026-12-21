@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace LiddieFOSSBilling\Ipn;
 
+use LiddieFOSSBilling\Checkout\ReturnReadOutcome;
 use LiddieFOSSBilling\LiddieGateway;
 use LiddieFOSSBilling\Store\InvoiceOrderStore;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Domain\Outcome;
@@ -151,10 +152,13 @@ final class IpnProcessor
 
         $orders->useTransaction($transactionId);
         try {
-            $status = $this->gateway->core()->returnHandler()->handle((string) $invoiceId);
+            $view = $this->gateway->core()->returnHandler()->view((string) $invoiceId);
         } finally {
             $orders->useTransaction(null);
         }
+        // The payment page reads nothing within the cooldown this read claimed: it keeps this outcome.
+        (new ReturnReadOutcome($this->gateway->events(), $this->gateway->logger()))->remember($invoiceId, $view->readFailed);
+        $status = $view->status;
         $order = $orders->find((string) $invoiceId);
 
         return IpnResult::handled(

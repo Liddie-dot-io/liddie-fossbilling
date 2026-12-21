@@ -57,16 +57,22 @@ use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Support\Decimal;
  *   so above the picker (or above a link to pay again), and never starts a payment by itself.
  *   Pending, underpaid or in-review payments show their sentence and no payment step.
  * - When that read fails (core ReturnView::$readFailed), the page shows the last STORED state
- *   (lastConfirmedView()): Underpaid, Under review, Expired or Cancelled as stored (never the
- *   generic "being confirmed" for an invoice whose payment ended), with the core notice that
- *   it is the last confirmed status and, for Underpaid, the last confirmed Received / Remaining.
- *   It never offers a payment step (ReturnView::mayOfferPayment() is false), and a stored
- *   Underpaid is never replaced by the generic Under review of the hold.
+ *   (lastConfirmedView()): Partially paid, Underpaid, Under review, Expired or Cancelled as
+ *   stored (never the generic "being confirmed" for an invoice whose payment ended), with the
+ *   core notice that it is the last confirmed status and, for Partially paid and Underpaid, the
+ *   last confirmed Received / Remaining. It never offers a payment step
+ *   (ReturnView::mayOfferPayment() is false) and its sentence promises none (_CHECK_AGAIN), and
+ *   a stored Underpaid is never replaced by the generic Under review of the hold. A return
+ *   within the cooldown after a failed read reads nothing and shows the same view
+ *   (ReturnReadOutcome keeps the failed read until a read succeeds).
+ * - The plain link whose latest payment cannot be read (unknown to Liddie, network) shows that
+ *   view too, not the picker: the core reads the latest payment before starting one, so a pick
+ *   would only be refused.
  * - An invoice held for review, or with a payment that ended (expired, cancelled, failed) after
  *   money was received, never offers a payment step on any path (return or plain link): it shows
  *   the Underpaid (or Under review) status with the core sentence and the Received / Remaining
  *   figures, from the stored records alone when Liddie cannot be read (moneyReceivedView()).
- * - The plain link after an expired or cancelled payment shows that sentence above the picker.
+ * - The plain link after an expired or cancelled payment read live shows that sentence above the picker.
  * - A refusal is shown as a clear, safe message; a below-minimum refusal quotes the minimum
  *   Liddie stated in the invoice currency (never a USD figure on a EUR invoice), teaches the
  *   prefetch (rememberRefusal(): the figure, or a short mark on that total when no usable
@@ -225,7 +231,19 @@ final class CheckoutFlow
             // payment, it decides: money already arriving continues that payment (with the
             // partial-payment notice), an unfunded one preselects its coin in the picker.
             // A payment that expired or was cancelled is named above the picker.
-            $open = $closedPayment === null && $order !== null && $order->state->canBecomePaid() ? $this->openPayment($invoiceId, $order->latestPaymentId()) : null;
+            $open = null;
+            if ($closedPayment === null && $order !== null && $order->state->canBecomePaid()) {
+                try {
+                    $open = $this->openPayment($order->latestPaymentId());
+                } catch (ApiFailure $e) {
+                    // The latest payment cannot be read (unknown to Liddie, network, edge): the core
+                    // reads it before starting a payment, so a pick would only be refused. The last
+                    // confirmed view instead of a picker that leads nowhere.
+                    $this->gateway->logger()->log('info', 'Checkout: could not read the latest payment back; showing the last confirmed status, no payment step', ['invoiceId' => $invoiceId, 'kind' => $e->kind->value]);
+
+                    return $this->lastConfirmedView($invoiceId, $order, $this->storedReadFailedView($invoiceId, $order));
+                }
+            }
             if ($open !== null && $open['funded'] && \in_array($open['currency'], $coins, true)) {
                 $selected = $open['currency'];
             } else {
@@ -333,17 +351,42 @@ final class CheckoutFlow
         if ($order === null || $order->paymentIds === []) {
             return null;
         }
+        $outcome = $this->readOutcome();
         if (!$orders->claimReturnCheck($invoiceId, IpnProcessor::RETURN_COOLDOWN_SECONDS)) {
-            // Throttled, not failed: the state the adapter recorded (the regular path continues).
+            // Throttled: within the cooldown the last read's outcome stands. After a failed read
+            // (a reload, "check again") the page keeps the last-confirmed view and offers nothing.
+            if ($outcome->lastFailed($invoiceId)) {
+                return $this->storedReadFailedView($invoiceId, $order);
+            }
+
+            // After a successful read: the state the adapter recorded (the regular path continues).
             return new ReturnView($this->localStatus($invoiceId, $order), false, null);
         }
         // The recorder keeps what the core reads here, so the page states this very payment
         // without reading it again (one return, one Liddie read).
         $view = $this->gateway->core()->returnHandler()->view((string) $invoiceId);
         // Liddie not knowing the latest payment is a failed read in the core itself (d46136f).
+        $outcome->remember($invoiceId, $view->readFailed);
         $this->gateway->logger()->log('info', 'Return page: the payer came back from the Liddie checkout; payment read back', ['invoiceId' => $invoiceId, 'status' => $view->status->value, 'readFailed' => $view->readFailed]);
 
         return $view;
+    }
+
+    private function readOutcome(): ReturnReadOutcome
+    {
+        return new ReturnReadOutcome($this->gateway->events(), $this->gateway->logger());
+    }
+
+    /**
+     * A failed read without a new request (within the cooldown after one, or when the plain link
+     * cannot read the latest payment): the core's last confirmed snapshot of the latest payment;
+     * lastConfirmedView() completes the status from it and the adapter's records (storedStatus()).
+     */
+    private function storedReadFailedView(int $invoiceId, Order $order): ReturnView
+    {
+        $latest = $order->latestPaymentId();
+
+        return new ReturnView(CustomerStatus::Processing, true, $latest === null ? null : $this->snapshotOf($invoiceId, $latest));
     }
 
     /**
@@ -354,7 +397,7 @@ final class CheckoutFlow
      */
     private function lastConfirmedView(int $invoiceId, ?Order $order, ReturnView $view): CheckoutView
     {
-        $status = $order === null ? $view->status : $this->storedStatus($invoiceId, $order, $view->status);
+        $status = $order === null ? $view->status : $this->storedStatus($invoiceId, $order, $view->status, $view->lastConfirmed);
         $figures = [];
         $latest = $order?->latestPaymentId();
         if (\in_array($status, [CustomerStatus::Underpaid, CustomerStatus::PartiallyPaid], true) && $latest !== null) {
@@ -385,11 +428,15 @@ final class CheckoutFlow
      * The stored status after a failed read: the core's (ReturnHandler, from the order state and
      * the snapshot), completed with what the adapter itself recorded (Dashboard::paymentStatus()
      * over the core notes of the invoice). A stored Underpaid always wins over the generic Under
-     * review of a hold or an open Processing; an invoice the core has no snapshot for reads its
-     * recorded end (Under review, Expired, Cancelled; Underpaid when any payment of the invoice
-     * received money). When those records cannot be read, the core's status stands.
+     * review of a hold or an open Processing. A view built without the core (within the return
+     * cooldown after a failed read, or the plain link that could not read the latest payment)
+     * arrives as Processing and takes the snapshot's word as the core would (Underpaid, Under
+     * review, Partially paid; Paid reads Under review). An invoice without such a word reads its
+     * recorded end (Under review, Expired, Cancelled, from the notes, else from the snapshot;
+     * Underpaid when any payment of the invoice received money). When those records cannot be
+     * read, the given status stands.
      */
-    private function storedStatus(int $invoiceId, Order $order, CustomerStatus $status): CustomerStatus
+    private function storedStatus(int $invoiceId, Order $order, CustomerStatus $status, ?PaymentSnapshot $snapshot = null): CustomerStatus
     {
         if ($status === CustomerStatus::Paid || $status === CustomerStatus::Underpaid) {
             return $status;
@@ -408,11 +455,24 @@ final class CheckoutFlow
         if ($status !== CustomerStatus::Processing) {
             return $status;
         }
+        $stored = $snapshot?->status;
+        if (\in_array($stored, [CustomerStatus::Underpaid, CustomerStatus::UnderReview, CustomerStatus::PartiallyPaid], true)) {
+            return $stored;
+        }
+        if ($stored === CustomerStatus::Paid) {
+            // A snapshot never claims Paid: only the invoice's own paid state does.
+            return CustomerStatus::UnderReview;
+        }
         $moneyRecorded = array_filter($order->paymentIds, static fn (string $id): bool => self::recorded($invoiceId, $id, $keys, self::MONEY_KEYS)) !== [];
+        $ended = match (true) {
+            $local === CustomerStatus::Expired, $local === CustomerStatus::Cancelled => $local,
+            $stored === CustomerStatus::Expired, $stored === CustomerStatus::Cancelled => $stored,
+            default => null,
+        };
 
-        return match ($local) {
-            CustomerStatus::UnderReview => CustomerStatus::UnderReview,
-            CustomerStatus::Expired, CustomerStatus::Cancelled => $moneyRecorded ? CustomerStatus::Underpaid : $local,
+        return match (true) {
+            $local === CustomerStatus::UnderReview => CustomerStatus::UnderReview,
+            $ended !== null => $moneyRecorded ? CustomerStatus::Underpaid : $ended,
             default => CustomerStatus::Processing,
         };
     }
@@ -887,23 +947,18 @@ final class CheckoutFlow
 
     /**
      * The latest payment of the invoice, read back, when it is still open: its coin and
-     * whether money already arrived. Null when it is closed, odd, or cannot be read (the page
-     * then shows the picker as before; nothing is ever started or cancelled here).
+     * whether money already arrived. Null when it is closed or odd (the page then shows the
+     * picker; nothing is ever started or cancelled here).
      *
      * @return array{currency: string, funded: bool}|null
+     * @throws ApiFailure when it cannot be read (the caller shows the last confirmed view)
      */
-    private function openPayment(int $invoiceId, ?string $paymentId): ?array
+    private function openPayment(?string $paymentId): ?array
     {
         if ($paymentId === null) {
             return null;
         }
-        try {
-            $payment = $this->payment($paymentId);
-        } catch (ApiFailure $e) {
-            $this->gateway->logger()->log('info', 'Checkout: could not read the open payment back; showing the picker', ['invoiceId' => $invoiceId, 'kind' => $e->kind->value]);
-
-            return null;
-        }
+        $payment = $this->payment($paymentId);
         $status = \is_string($payment['status'] ?? null) ? $payment['status'] : '';
         $currency = \is_string($payment['currency'] ?? null) && CoinCatalogue::isKnown($payment['currency']) ? $payment['currency'] : null;
         if ($currency === null || ($payment['_id'] ?? $paymentId) !== $paymentId) {

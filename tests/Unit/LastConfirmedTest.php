@@ -9,6 +9,7 @@ use LiddieFOSSBilling\Checkout\CheckoutRenderer;
 use LiddieFOSSBilling\Checkout\CheckoutView;
 use LiddieFOSSBilling\Db\PdoDatabase;
 use LiddieFOSSBilling\Db\Schema;
+use LiddieFOSSBilling\Ipn\IpnProcessor;
 use LiddieFOSSBilling\Tests\Fake\Fixtures;
 use LiddieFOSSBilling\Tests\Fake\Harness;
 use LiddieFOSSBilling\Tests\Fake\ScriptedTransport;
@@ -267,6 +268,177 @@ final class LastConfirmedTest extends TestCase
         self::assertSame(Terms::STATUS_EXPIRED, $view->label);
         self::assertSame(CustomerMessages::STATUS_LAST_CONFIRMED, $view->note);
         self::assertSame([], $view->coins);
+    }
+
+    // A reload within the return cooldown (IpnProcessor::RETURN_COOLDOWN_SECONDS): no read
+
+    /** @return iterable<string, array{0: array{0: int, 1: string}, 1: list<string>}> */
+    public static function failedReadsBeforeAReload(): iterable
+    {
+        $notFound = ScriptedTransport::json(404, ['ok' => false, 'error' => ['code' => 'PAYMENT_NOT_FOUND', 'message' => 'Payment not found']]);
+        yield 'edge challenge, two coins' => [ScriptedTransport::edgeChallenge(), ['DOGE', 'LTC']];
+        yield 'edge challenge, one coin' => [ScriptedTransport::edgeChallenge(), ['LTC']];
+        yield 'latest payment not found, two coins' => [$notFound, ['DOGE', 'LTC']];
+        yield 'latest payment not found, one coin' => [$notFound, ['LTC']];
+    }
+
+    /**
+     * @param array{0: int, 1: string} $answer
+     * @param list<string> $coins
+     */
+    #[DataProvider('failedReadsBeforeAReload')]
+    public function testAReloadWithinTheCooldownAfterAFailedReadKeepsTheFailedReadView(array $answer, array $coins): void
+    {
+        $gateway = $this->h->gateway($coins);
+        $gateway->orders()->attachPayment('7', Fixtures::PAYMENT);
+        $this->h->script(array_fill(0, 6, Fixtures::ok(Fixtures::payment('EXPIRED', ['amountPaid' => 0, 'amountPaidExact' => '0']))));
+        (new CheckoutFlow($gateway))->view(Fixtures::INVOICE, null, $this->urls, null, true, true);
+        $this->h->clock->advance(60);
+        $this->h->script(array_fill(0, 10, $answer));
+        $failed = (new CheckoutFlow($gateway))->view(Fixtures::INVOICE, null, $this->urls, null, true, true);
+        self::assertSame(CheckoutView::STATUS, $failed->kind);
+        $requests = \count($this->h->transport->requests);
+
+        $this->h->clock->advance(5);
+        $reload = (new CheckoutFlow($gateway))->view(Fixtures::INVOICE, null, $this->urls, null, true, true);
+
+        self::assertSame(\count($this->h->transport->requests), $requests, 'Within the cooldown nothing is read');
+        self::assertSame(CheckoutView::STATUS, $reload->kind, 'No picker, no pay-again link');
+        self::assertSame(Terms::STATUS_EXPIRED, $reload->label);
+        self::assertSame(CustomerMessages::STATUS_EXPIRED_CHECK_AGAIN, $reload->message, 'Never "You can pay the invoice again"');
+        self::assertSame(CustomerMessages::STATUS_LAST_CONFIRMED, $reload->note);
+        self::assertSame([], $reload->coins);
+        self::assertNull($reload->checkoutUrl);
+        self::assertSame($failed->message, $reload->message, 'The same view as the failed read');
+        self::assertSame($failed->label, $reload->label);
+        $this->nothingWasCreatedOrCancelled();
+    }
+
+    public function testAReloadWithinTheCooldownAfterAFailedReadOfAPartPaymentKeepsItsFigures(): void
+    {
+        $gateway = $this->h->gateway(['DOGE', 'LTC']);
+        $gateway->orders()->attachPayment('7', Fixtures::PAYMENT);
+        $this->h->script(array_fill(0, 6, Fixtures::ok(Fixtures::payment('PARTIALLY_PAID', ['amount' => 0.6, 'amountExact' => '0.6', 'amountPaid' => 0.2, 'amountPaidExact' => '0.2']))));
+        (new CheckoutFlow($gateway))->view(Fixtures::INVOICE, null, $this->urls, null, true, true);
+        $failed = $this->failedReturn($gateway);
+
+        $this->h->clock->advance(5);
+        $reload = (new CheckoutFlow($gateway))->view(Fixtures::INVOICE, null, $this->urls, null, true, true);
+
+        self::assertSame(CheckoutView::STATUS, $reload->kind);
+        self::assertSame(Terms::STATUS_PARTIALLY_PAID, $reload->label);
+        self::assertSame(CustomerMessages::STATUS_PARTIALLY_PAID_CHECK_AGAIN_INVOICE, $reload->message);
+        self::assertSame(CustomerMessages::STATUS_LAST_CONFIRMED, $reload->note);
+        self::assertSame($failed->figures, $reload->figures, 'The last confirmed Received / Remaining');
+        self::assertSame([['Received', '0.2 LTC'], ['Remaining', '0.4 LTC']], $reload->figures);
+        self::assertNull($reload->checkoutUrl, 'No Continue on a failed read');
+        $this->nothingWasCreatedOrCancelled();
+    }
+
+    public function testAReloadWithinTheCooldownAfterASuccessfulReadStillOffersToPayAgain(): void
+    {
+        $gateway = $this->h->gateway(['DOGE', 'LTC']);
+        $gateway->orders()->attachPayment('7', Fixtures::PAYMENT);
+        $this->h->script(array_fill(0, 6, Fixtures::ok(Fixtures::payment('EXPIRED', ['amountPaid' => 0, 'amountPaidExact' => '0']))));
+        $first = (new CheckoutFlow($gateway))->view(Fixtures::INVOICE, null, $this->urls, null, true, true);
+        self::assertSame(CheckoutView::CHOOSE, $first->kind);
+
+        $this->h->clock->advance(5);
+        $this->h->script(array_fill(0, 6, Fixtures::ok(Fixtures::payment('EXPIRED', ['amountPaid' => 0, 'amountPaidExact' => '0']))));
+        $reload = (new CheckoutFlow($gateway))->view(Fixtures::INVOICE, null, $this->urls, null, true, true);
+
+        self::assertSame(CheckoutView::CHOOSE, $reload->kind, 'An unfunded expiry read live still offers to pay again');
+        self::assertSame(CustomerMessages::STATUS_EXPIRED_INVOICE, $reload->message);
+        self::assertNull($reload->note);
+    }
+
+    public function testAReloadWithinTheCooldownAfterASuccessfulReadOfAnOpenPartPaymentStillOffersContinue(): void
+    {
+        $gateway = $this->h->gateway(['DOGE', 'LTC']);
+        $gateway->orders()->attachPayment('7', Fixtures::PAYMENT);
+        $partial = Fixtures::ok(Fixtures::payment('PARTIALLY_PAID', ['amount' => 0.6, 'amountExact' => '0.6', 'amountPaid' => 0.2, 'amountPaidExact' => '0.2']));
+        $this->h->script(array_fill(0, 6, $partial));
+        self::assertSame(CheckoutView::REDIRECT, (new CheckoutFlow($gateway))->view(Fixtures::INVOICE, null, $this->urls, null, true, true)->kind);
+
+        $this->h->clock->advance(5);
+        $this->h->script(array_fill(0, 6, $partial));
+        $reload = (new CheckoutFlow($gateway))->view(Fixtures::INVOICE, null, $this->urls, null, true, true);
+
+        self::assertSame(CheckoutView::REDIRECT, $reload->kind, 'A live open part payment is continued');
+        self::assertNotNull($reload->checkoutUrl);
+    }
+
+    public function testASuccessfulReadAfterTheCooldownClearsTheFailedReadView(): void
+    {
+        $gateway = $this->h->gateway(['DOGE', 'LTC']);
+        $gateway->orders()->attachPayment('7', Fixtures::PAYMENT);
+        $expired = Fixtures::ok(Fixtures::payment('EXPIRED', ['amountPaid' => 0, 'amountPaidExact' => '0']));
+        $this->h->script(array_fill(0, 6, $expired));
+        (new CheckoutFlow($gateway))->view(Fixtures::INVOICE, null, $this->urls, null, true, true);
+        $this->failedReturn($gateway);
+
+        $this->h->clock->advance(60);
+        $this->h->script(array_fill(0, 6, $expired));
+        self::assertSame(CheckoutView::CHOOSE, (new CheckoutFlow($gateway))->view(Fixtures::INVOICE, null, $this->urls, null, true, true)->kind);
+
+        $this->h->clock->advance(5);
+        $this->h->script(array_fill(0, 6, $expired));
+        self::assertSame(CheckoutView::CHOOSE, (new CheckoutFlow($gateway))->view(Fixtures::INVOICE, null, $this->urls, null, true, true)->kind, 'And within the next cooldown too');
+    }
+
+    public function testAStoreThatCannotTellWhetherTheLastReadFailedOffersNothingWithinTheCooldown(): void
+    {
+        $gateway = $this->h->gateway(['DOGE', 'LTC']);
+        $gateway->orders()->attachPayment('7', Fixtures::PAYMENT);
+        $this->h->script(array_fill(0, 6, Fixtures::ok(Fixtures::payment('EXPIRED', ['amountPaid' => 0, 'amountPaidExact' => '0']))));
+        (new CheckoutFlow($gateway))->view(Fixtures::INVOICE, null, $this->urls, null, true, true);
+        $this->h->db->execute('DROP TABLE liddie_event');
+
+        $this->h->clock->advance(5);
+        $reload = (new CheckoutFlow($gateway))->view(Fixtures::INVOICE, null, $this->urls, null, true, true);
+
+        self::assertSame(CheckoutView::STATUS, $reload->kind);
+        self::assertSame([], $reload->coins);
+        self::assertNull($reload->checkoutUrl);
+        self::assertSame(CustomerMessages::STATUS_LAST_CONFIRMED, $reload->note);
+    }
+
+    public function testAFailedReadOnTheLegacyReturnIsKeptForThePaymentPageWithinTheCooldown(): void
+    {
+        $gateway = $this->h->gateway(['DOGE', 'LTC']);
+        $gateway->orders()->attachPayment('7', Fixtures::PAYMENT);
+        $this->h->script(array_fill(0, 6, Fixtures::ok(Fixtures::payment('EXPIRED', ['amountPaid' => 0, 'amountPaidExact' => '0']))));
+        (new CheckoutFlow($gateway))->view(Fixtures::INVOICE, null, $this->urls, null, true, true);
+        $this->h->clock->advance(60);
+        $this->h->script(array_fill(0, 10, ScriptedTransport::edgeChallenge()));
+        (new IpnProcessor($gateway))->process(41, Fixtures::ipnFromReturn((string) Fixtures::INVOICE, Fixtures::hashOf(Fixtures::INVOICE)));
+        $requests = \count($this->h->transport->requests);
+
+        $this->h->clock->advance(5);
+        $view = (new CheckoutFlow($gateway))->view(Fixtures::INVOICE, null, $this->urls, null, true, true);
+
+        self::assertSame($requests, \count($this->h->transport->requests));
+        self::assertSame(CheckoutView::STATUS, $view->kind);
+        self::assertSame(CustomerMessages::STATUS_EXPIRED_CHECK_AGAIN, $view->message);
+        self::assertSame(CustomerMessages::STATUS_LAST_CONFIRMED, $view->note);
+    }
+
+    public function testAPlainLinkWhoseLatestPaymentIsUnknownShowsTheCheckAgainViewNotAPicker(): void
+    {
+        $gateway = $this->h->gateway(['DOGE', 'LTC']);
+        $gateway->orders()->attachPayment('7', Fixtures::PAYMENT);
+        $this->h->script(array_fill(0, 6, Fixtures::ok(Fixtures::payment('EXPIRED', ['amountPaid' => 0, 'amountPaidExact' => '0']))));
+        (new CheckoutFlow($gateway))->view(Fixtures::INVOICE, null, $this->urls, null, true, true);
+        $this->h->script(array_fill(0, 6, ScriptedTransport::json(404, ['ok' => false, 'error' => ['code' => 'PAYMENT_NOT_FOUND', 'message' => 'Payment not found']])));
+
+        $view = (new CheckoutFlow($gateway))->view(Fixtures::INVOICE, null, $this->urls);
+
+        self::assertSame(CheckoutView::STATUS, $view->kind, 'The pick would be refused (the core reads the latest payment first)');
+        self::assertSame(Terms::STATUS_EXPIRED, $view->label);
+        self::assertSame(CustomerMessages::STATUS_EXPIRED_CHECK_AGAIN, $view->message);
+        self::assertSame(CustomerMessages::STATUS_LAST_CONFIRMED, $view->note);
+        self::assertSame([], $view->coins);
+        $this->nothingWasCreatedOrCancelled();
     }
 
     // The partially paid block

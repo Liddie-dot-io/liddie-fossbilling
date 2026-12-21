@@ -116,11 +116,15 @@ keeps the saved value.
   underpaid (with the amount received and the amount remaining). A partially paid payment is
   one block: the sentence, Received, Remaining and **Continue to payment**. Nothing is started
   by the return itself. When Liddie cannot be read at that moment (or answers that it does
-  not know the payment), the page shows the last
-  stored state of the payment (Underpaid, Under review, Expired or Cancelled, never "being
-  confirmed" for a payment that ended) with "We could not check your payment just now. This
-  is its last confirmed status." and, for Underpaid, the last confirmed Received and
-  Remaining; it then offers no payment step at all. The extension keeps those last confirmed
+  not know the payment), the page shows the last stored state of the payment (Partially
+  paid, Underpaid, Under review, Expired or Cancelled, never "being confirmed" for a payment
+  that ended) with "We could not check your payment just now. This is its last confirmed
+  status." and, for Partially paid and Underpaid, the last confirmed Received and Remaining;
+  it then offers no payment step at all, and its sentence ends "Please check again in a
+  moment." instead of promising one. A reload within the 15 seconds after that failed read
+  reads nothing and shows the same view (the extension remembers the failed read until a
+  read succeeds). The plain invoice link shows the same view when the invoice's latest
+  payment cannot be read, instead of coins that could not be paid. The extension keeps those last confirmed
   figures per invoice (`liddie_invoice.liddie_snapshot`, display only: nothing that decides
   money reads them). The return does not go through FOSSBilling's `ipn.php`, so it adds no
   transaction to the invoice. Payments started before 0.2.1 keep the return address they

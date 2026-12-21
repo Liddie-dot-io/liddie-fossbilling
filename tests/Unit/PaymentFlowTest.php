@@ -15,6 +15,8 @@ use LiddieFOSSBilling\Tests\Fake\ScriptedTransport;
 use LiddieFOSSBilling\Vendor\Liddie\Http\TransportException;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Domain\CheckoutUrls;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Domain\OrderState;
+use LiddieFOSSBilling\Vendor\Liddie\PluginCore\I18n\CustomerMessages;
+use LiddieFOSSBilling\Vendor\Liddie\PluginCore\I18n\Terms;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Service\PaymentBinding;
 use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Service\PaymentCreationFailed;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -177,7 +179,7 @@ final class PaymentFlowTest extends TestCase
         self::assertSame('LTC', $view->selected, 'The open payment\'s coin is preselected');
     }
 
-    public function testAPlainLinkWhoseReadBackFailsFallsBackToThePicker(): void
+    public function testAPlainLinkWhoseReadBackFailsShowsTheLastConfirmedViewUntilAReadSucceeds(): void
     {
         $gateway = $this->h->gateway(['DOGE', 'LTC']);
         $gateway->orders()->attachPayment('7', Fixtures::PAYMENT);
@@ -185,7 +187,15 @@ final class PaymentFlowTest extends TestCase
 
         $view = (new CheckoutFlow($gateway))->view(Fixtures::INVOICE, null, $this->urls);
 
-        self::assertSame(CheckoutView::CHOOSE, $view->kind, 'A failed read never blocks the page');
+        // The core reads the latest payment before starting one: a picker would only lead to a refusal.
+        self::assertSame(CheckoutView::STATUS, $view->kind, 'No picker that leads nowhere');
+        self::assertSame(CustomerMessages::STATUS_LAST_CONFIRMED, $view->note);
+        self::assertSame([], $view->coins);
+        $this->noPaymentWasCreatedOrCancelled();
+
+        // The plain link has no cooldown: the next load reads again and the picker comes back.
+        $this->h->script([Fixtures::ok(Fixtures::payment('WAITING', ['amountPaid' => 0, 'amountPaidExact' => '0']))]);
+        self::assertSame(CheckoutView::CHOOSE, (new CheckoutFlow($gateway))->view(Fixtures::INVOICE, null, $this->urls)->kind);
     }
 
     /** @return iterable<string, array{0: array<string, mixed>}> */
@@ -1157,7 +1167,7 @@ final class PaymentFlowTest extends TestCase
         $this->noPaymentWasCreatedOrCancelled();
     }
 
-    public function testThePlainLinkAfterACancelledPaymentWhoseReadBackFailsUsesTheRecordedOutcome(): void
+    public function testThePlainLinkAfterACancelledPaymentWhoseReadBackFailsShowsTheRecordedOutcomeWithoutAPicker(): void
     {
         $gateway = $this->h->gateway(['DOGE', 'LTC']);
         $gateway->orders()->attachPayment('7', Fixtures::PAYMENT);
@@ -1166,8 +1176,11 @@ final class PaymentFlowTest extends TestCase
 
         $view = (new CheckoutFlow($gateway))->view(Fixtures::INVOICE, null, $this->urls);
 
-        self::assertSame(CheckoutView::CHOOSE, $view->kind);
-        self::assertSame('The payment was cancelled. You can pay the invoice again.', $view->message);
+        self::assertSame(CheckoutView::STATUS, $view->kind, 'The pick would be refused: the core reads the latest payment first');
+        self::assertSame(Terms::STATUS_CANCELLED, $view->label);
+        self::assertSame(CustomerMessages::STATUS_CANCELLED_CHECK_AGAIN, $view->message, 'Never "You can pay the invoice again" without a payment step');
+        self::assertSame(CustomerMessages::STATUS_LAST_CONFIRMED, $view->note);
+        $this->noPaymentWasCreatedOrCancelled();
     }
 
     public function testAnOpenPaymentReadBackThatLiesAboutItsIdIsNotNamedAsExpired(): void
