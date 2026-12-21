@@ -30,7 +30,7 @@ use LiddieFOSSBilling\Vendor\Liddie\PluginCore\Service\PublishedMinimums;
 final class LiddieGateway
 {
     public const PLATFORM = 'fossbilling';
-    public const VERSION = '0.2.1';
+    public const VERSION = '0.2.2';
 
     private readonly InvoiceOrderStore $orders;
     private readonly EventStore $events;

@@ -6,8 +6,30 @@ All notable changes to Liddie for FOSSBilling are documented here. The format fo
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-21
+
 ### Fixed
 
+- The payment page no longer says "Your payment is being confirmed on the network" when the
+  payer comes back and Liddie cannot be read (or answers that it does not know the payment,
+  which the core applies as nothing) for an invoice whose payment already ended.
+  With core 0.3.1 (`ReturnHandler::view()`), a failed read shows the last STORED state:
+  Underpaid, Under review, Expired or Cancelled as stored, with the core notice "We could not
+  check your payment just now. This is its last confirmed status." and, for Underpaid, the
+  last confirmed Received / Remaining. That view never offers a payment step (no coin
+  picker, no Continue to payment, no pay-again link: `ReturnView::mayOfferPayment()`), and
+  a stored Underpaid is never replaced by the generic Under review of the hold, also for an
+  invoice held before this release (the adapter's own underpaid note decides). The plain
+  link of a held invoice whose payment cannot be read shows the same last confirmed figures
+  and notice instead of no figures.
+- A partially paid payment is one block: the sentence, Received, Remaining, the coin and
+  **Continue to payment**, without the second sentence "Your payment for this invoice has
+  already started. Continue it on the Liddie checkout page." next to it.
+- A below-minimum refusal quotes the figure whenever one is known: when every offered coin
+  is below, the lowest minimum of those coins (capped by the core's any-coin figure when a
+  coin has none); a link that asks for one coin (`?currency=`) while every coin is below
+  gets that coin's sentence and figure instead of the any-coin sentence. The sentence has no
+  figure only when none is known in the invoice currency.
 - A payment that ended (expired, cancelled or failed) after part of the amount was received
   was applied as a clean expiry: the invoice stayed payable and the payment page offered a
   new payment for the FULL total, so the payer could pay twice. With core ad54105 the invoice
@@ -29,8 +51,24 @@ All notable changes to Liddie for FOSSBilling are documented here. The format fo
 - The admin list shows "Underpaid" for an invoice when any of its payments was held
   underpaid, also when a later payment exists, unless the latest payment settled.
 
+### Added
+
+- `InvoiceOrderStore` implements the core port `StoresPaymentSnapshots`: the last confirmed
+  state of the invoice's latest Liddie payment (status, Requested, Received, coin) in the new
+  column `liddie_invoice.liddie_snapshot` (added to existing installs on first use). Display
+  only; nothing that decides money reads it.
+
 ### Changed
 
+- Bundles Liddie plugin core 0.3.1 (edb9c60).
+- **Extensions > Liddie** shows the environment as "Sandbox (test payments)" / "Production
+  (real payments)" and the coin list as "Accepted coins"; the gateway field is "Accepted
+  coins" (core `Terms::ENVIRONMENT_SANDBOX`, `ENVIRONMENT_PRODUCTION`, `ACCEPTED_COINS`)
+  instead of "Sandbox (test mode)", "Live", "Coins offered" and "Coins offered at checkout".
+- The webhook transaction note of a payment held for review reads "was held for review
+  (Under review)" (core `Terms::REVIEW_LABEL`) instead of "needs review".
+- README, Known limitations: the "0.00 Processed" transaction row FOSSBilling adds for every
+  webhook delivery, and the credential hint FOSSBilling shows twice under a saved key.
 - Bundles Liddie plugin core ad54105 (after f6cc9f8): `ProcessedEvents::has()` is implemented by
   `EventStore` (a read of `liddie_event` that records nothing and throws when the database
   cannot answer, never "not recorded"). `Terms::NOTE_UNDERPAID` speaks in the Requested /

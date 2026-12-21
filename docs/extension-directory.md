@@ -14,9 +14,9 @@ been submitted.
 | Name | Liddie |
 | Author | Liddie (https://liddie.io) |
 | License | Apache-2.0 |
-| Latest version | 0.2.1 |
+| Latest version | 0.2.2 |
 | Compatibility | FOSSBilling 0.8 (tested on 0.8.9), PHP 8.2 or later |
-| Download | GitHub release asset `liddie-fossbilling-0.2.1.zip` (to be published) |
+| Download | GitHub release asset `liddie-fossbilling-0.2.2.zip` (to be published) |
 | Source | GitHub repository `liddie-fossbilling` under the Liddie organization (to be published) |
 | Documentation | README of the repository; https://docs.liddie.io |
 | Icon | `src/modules/Liddie/icon.svg` |
@@ -44,7 +44,7 @@ as Liddie confirms the payment.
 - Underpaid payments (also one that expired after part of the amount was received) and repeat
   deposits are held for review in Extensions > Liddie; the client is never asked to pay the
   full total again.
-- Clear messages for the client, including the minimum payment amount of each currency.
+- Clear messages for the client, including the minimum payment amount of each coin.
 - Sandbox mode with separate keys, connection test, and a `liddie:reconcile` console
   command.
 
@@ -52,7 +52,7 @@ Requires a Liddie account and invoices in USD or EUR.
 
 ## Screenshots to attach
 
-1. Invoice payment page: currency picker.
-2. Invoice payment page: an amount below the minimum of the selected currency.
+1. Invoice payment page: coin picker.
+2. Invoice payment page: an amount below the minimum of the selected coin.
 3. Extensions > Liddie: connection status, payment list and review notes.
 4. Gateway settings (keys masked).
